@@ -80,7 +80,76 @@ PY
 fi
 
 cat > Checks.swift <<'SWIFT'
-import Foundation
+import AppKit
+import Combine
+
+@MainActor
+enum TrackMetadataEditorViewModel {
+    static var isSaving = false
+    static var deferred: (() -> Void)?
+
+    static func postponeWhileSaving(_ action: @escaping () -> Void) -> Bool {
+        guard isSaving else { return false }
+        deferred = action
+        return true
+    }
+}
+
+@MainActor
+func checkRelaunch() {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: -3000, y: 100, width: 400, height: 300),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    let settings = NSPanel()
+    let editor = NSPanel()
+    var installs = 0
+    let install = {
+        precondition(window.attachedSheet == nil && !TrackMetadataEditorViewModel.isSaving)
+        installs += 1
+    }
+    let relaunch = UpdateRelaunch()
+    precondition(!relaunch.postponeIfNeeded(install) && installs == 0, "Idle relaunch belongs to Sparkle")
+
+    func waitUntil(_ ready: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !ready() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(ready(), "Timed out waiting for update relaunch")
+    }
+
+    // The About tab belongs to a sheet even though the update UI is a separate window.
+    let listener = NotificationCenter.default.publisher(for: .dismissSettingsForUpdate).sink { _ in
+        if window.attachedSheet === settings { window.endSheet(settings) }
+    }
+    defer { listener.cancel() }
+    window.beginSheet(settings)
+    precondition(relaunch.postponeIfNeeded(install) && installs == 0)
+    waitUntil { installs == 1 }
+
+    // Finishing a save does not imply that the editor has closed.
+    window.beginSheet(editor)
+    TrackMetadataEditorViewModel.isSaving = true
+    precondition(relaunch.postponeIfNeeded(install))
+    TrackMetadataEditorViewModel.isSaving = false
+    TrackMetadataEditorViewModel.deferred?()
+    TrackMetadataEditorViewModel.deferred = nil
+    precondition(window.attachedSheet === editor && installs == 1)
+    window.endSheet(editor)
+    waitUntil { installs == 2 }
+
+    window.beginSheet(editor)
+    var cancelled: UpdateRelaunch? = UpdateRelaunch()
+    precondition(cancelled!.postponeIfNeeded(install))
+    cancelled = nil
+    window.endSheet(editor)
+    waitUntil { window.attachedSheet == nil }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    precondition(installs == 2, "A cancelled session must not restart the app")
+    print("Update relaunch and sheet checks passed")
+}
 
 final class UnavailableGitHub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -98,6 +167,7 @@ final class UnavailableGitHub: URLProtocol {
 @main
 struct Checks {
     static func main() async throws {
+        checkRelaunch()
         let notes = try String(contentsOfFile: "release-notes.md", encoding: .utf8)
         let base = "https://github.com/iuxt/Rabbit/releases"
         let name = "Rabbit-3.0.10-Universal-local.dmg"
@@ -171,5 +241,5 @@ struct Checks {
     }
 }
 SWIFT
-swiftc -parse-as-library "$root/Core/AppUpdate.swift" Checks.swift -o checks
+swiftc -parse-as-library "$root/Core/AppUpdate.swift" "$root/Application/UpdateRelaunch.swift" Checks.swift -o checks
 ./checks "$@"

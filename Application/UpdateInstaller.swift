@@ -9,6 +9,7 @@ final class UpdateInstaller: SPUStandardUserDriver, SPUUpdaterDelegate {
 
     private var selected: AppUpdate?
     private var updater: SPUUpdater?
+    private var pendingRelaunch: UpdateRelaunch?
 
     static func canInstall(_ update: AppUpdate) -> Bool {
         Bundle.main.bundleIdentifier == About.bundleIdentifier &&
@@ -18,7 +19,7 @@ final class UpdateInstaller: SPUStandardUserDriver, SPUUpdaterDelegate {
     func install(_ update: AppUpdate) throws {
         guard Self.canInstall(update) else { throw URLError(.badServerResponse) }
         if let updater, updater.sessionInProgress {
-            updater.checkForUpdates() // Bring the in-progress installation to the front.
+            showUpdateInFocus()
             return
         }
         selected = update
@@ -45,7 +46,15 @@ final class UpdateInstaller: SPUStandardUserDriver, SPUUpdaterDelegate {
         shouldPostponeRelaunchForUpdate item: SUAppcastItem,
         untilInvokingBlock installHandler: @escaping () -> Void
     ) -> Bool {
-        TrackMetadataEditorViewModel.postponeWhileSaving(installHandler)
+        let relaunch = UpdateRelaunch()
+        guard relaunch.postponeIfNeeded(installHandler) else { return false }
+        pendingRelaunch = relaunch
+        return true
+    }
+
+    override func dismissUpdateInstallation() {
+        pendingRelaunch = nil
+        super.dismissUpdateInstallation()
     }
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {

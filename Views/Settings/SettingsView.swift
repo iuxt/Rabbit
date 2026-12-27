@@ -84,6 +84,9 @@ struct SettingsView: View {
         .id(localizationSettings.appLanguage.id)
         .frame(width: 650, height: 670)
         .focusedSceneValue(\.dismissSettings, dismiss)
+        .onReceive(NotificationCenter.default.publisher(for: .dismissSettingsForUpdate)) { _ in
+            dismiss()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("SettingsSelectTab"))) { notification in
             if let tab = notification.object as? SettingsTab {
                 selectedTab = tab
