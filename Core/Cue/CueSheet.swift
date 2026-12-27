@@ -163,12 +163,35 @@ struct CueSheet {
         return value.isFinite ? value : nil
     }
 
+    /// Build once per scanned folder. Keep collisions so case variants and
+    /// multiple encodings of a rip cannot silently resolve to the wrong file.
+    struct SourceIndex {
+        private let byStem: [String: [URL]]
+
+        init(_ audioURLs: [URL]) {
+            byStem = Dictionary(grouping: audioURLs, by: Self.stem)
+        }
+
+        private static func stem(_ url: URL) -> String {
+            url.deletingPathExtension().path.folding(options: .caseInsensitive, locale: nil)
+        }
+
+        func source(for candidate: URL) throws -> URL {
+            guard let matches = byStem[Self.stem(candidate)] else { throw ParseError.invalidSheet }
+            if matches.count == 1 { return matches[0] } // Also handles .wav converted to .flac/.ape.
+            if let exact = matches.first(where: { $0.path == candidate.path }) { return exact }
+            let caseMatches = matches.filter { $0.path.caseInsensitiveCompare(candidate.path) == .orderedSame }
+            guard caseMatches.count == 1 else { throw ParseError.invalidSheet }
+            return caseMatches[0]
+        }
+    }
+
     /// Only reference enumerated audio files inside the granted library root.
-    /// Exact path, case-insensitive path, then same-stem extension correction for
-    /// common rips whose CUE still says .wav after conversion to .flac/.ape.
-    func resolveSources(relativeTo sheetURL: URL, audioURLs: [URL]) throws -> [URL] {
-        try entries.map { entry in
+    func resolveSources(relativeTo sheetURL: URL, using index: SourceIndex) throws -> [URL] {
+        var resolved: [String: URL] = [:]
+        return try entries.map { entry in
             let path = entry.file.replacingOccurrences(of: "\\", with: "/")
+            if let source = resolved[path] { return source }
             guard !path.hasPrefix("/"), !path.contains(":") else { throw ParseError.invalidSheet }
             // Enumeration stores resolved paths. Resolve CUE aliases the same way,
             // but still require the target to belong to the enumerated audio set.
@@ -178,14 +201,9 @@ struct CueSheet {
             let candidate = referencedURL.deletingLastPathComponent().resolvingSymlinksInPath()
                 .appendingPathComponent(referencedURL.lastPathComponent)
                 .resolvingSymlinksInPath().standardizedFileURL
-            if let exact = audioURLs.first(where: { $0.path == candidate.path }) { return exact }
-            let caseMatches = audioURLs.filter { $0.path.caseInsensitiveCompare(candidate.path) == .orderedSame }
-            if caseMatches.count == 1 { return caseMatches[0] }
-            let stemMatches = audioURLs.filter {
-                $0.deletingPathExtension().path.caseInsensitiveCompare(candidate.deletingPathExtension().path) == .orderedSame
-            }
-            guard stemMatches.count == 1 else { throw ParseError.invalidSheet }
-            return stemMatches[0]
+            let source = try index.source(for: candidate)
+            resolved[path] = source
+            return source
         }
     }
 

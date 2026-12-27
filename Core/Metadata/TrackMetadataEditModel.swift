@@ -116,6 +116,19 @@ struct TrackMetadataSnapshot: Equatable, Sendable {
     let restrictionReason: String?
     var embeddedLyrics: String? = nil
     var embeddedArtwork: [Data] = []
+    var artworkDeferred = false
+
+    var hasEmbeddedArtwork: Bool { artworkDeferred || !embeddedArtwork.isEmpty }
+
+    /// Batch editing only needs to remember whether a cover can be removed.
+    /// Load the pictures for the selected row when its preview becomes visible.
+    func deferringArtwork() -> Self {
+        guard !embeddedArtwork.isEmpty else { return self }
+        var copy = self
+        copy.embeddedArtwork = []
+        copy.artworkDeferred = true
+        return copy
+    }
 }
 
 enum TrackMetadataLoadResult: Sendable {

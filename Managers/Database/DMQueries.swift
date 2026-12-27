@@ -54,13 +54,20 @@ extension DatabaseManager {
         }
     }
 
-    /// Get tracks by IDs (for loading saved discover tracks)
+    /// Keep the saved Discover order. Return each existing ID once, even
+    /// when a queue being refreshed contains multiple copies of a track.
     func getTracks(byIds trackIds: [Int64]) -> [Track] {
+        guard !trackIds.isEmpty else { return [] }
         do {
             return try dbQueue.read { db in
-                try Track
-                    .filter(trackIds.contains(Track.Columns.trackId))
-                    .fetchAll(db)
+                var byID: [Int64: Track] = [:]
+                for start in stride(from: 0, to: trackIds.count, by: 500) {
+                    let ids = trackIds[start...].prefix(500)
+                    for track in try Track.filter(ids.contains(Track.Columns.trackId)).fetchAll(db) {
+                        if let id = track.trackId { byID[id] = track }
+                    }
+                }
+                return trackIds.compactMap { byID.removeValue(forKey: $0) }
             }
         } catch {
             Logger.error("Failed to get tracks by IDs: \(error)")
@@ -72,20 +79,7 @@ extension DatabaseManager {
     /// returned in the same order as `trackIds` (a plain `IN` fetch returns DB order), so
     /// callers building a playlist preserve the intended track order.
     func getTracksWithArtwork(byIds trackIds: [Int64]) -> [Track] {
-        do {
-            return try dbQueue.read { db in
-                var tracks = try Track
-                    .filter(trackIds.contains(Track.Columns.trackId))
-                    .fetchAll(db)
-
-                let positionByID = Dictionary(uniqueKeysWithValues: trackIds.enumerated().map { ($1, $0) })
-                tracks.sort { (positionByID[$0.trackId ?? -1] ?? .max) < (positionByID[$1.trackId ?? -1] ?? .max) }
-                return tracks
-            }
-        } catch {
-            Logger.error("Failed to get tracks with artwork by IDs: \(error)")
-            return []
-        }
+        getTracks(byIds: trackIds)
     }
 
     /// Fetch the complete FullTrack record for a source audio URL.
@@ -706,7 +700,10 @@ extension DatabaseManager {
             // Release the reader before doing Foundation path processing.
             var counts: [String: Int] = [:]
             for path in paths {
-                let parentPath = URL(fileURLWithPath: path).deletingLastPathComponent().path
+                // The scanner stores absolute, standardized audio paths. Avoid
+                // probing the filesystem for every row (including offline volumes).
+                guard let slash = path.lastIndex(of: "/") else { continue }
+                let parentPath = slash == path.startIndex ? "/" : String(path[..<slash])
                 counts[parentPath, default: 0] += 1
             }
             return counts

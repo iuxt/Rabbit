@@ -37,6 +37,9 @@ let albumOrder = [
     TrackSortField.trackNumber.getComparator(ascending: true)
 ]
 // Old global position preferences must fall back to titles in cross-album lists.
+precondition(TrackSortContext.search.normalized([]).isEmpty)
+precondition(!TrackSortContext.library.normalized([]).isEmpty)
+precondition(TrackSortContext.search.sortFields == TrackSortContext.library.sortFields)
 for field: TrackSortField in [.trackNumber, .discNumber] {
     precondition(!TrackSortContext.library.sortFields.contains(field))
     let restored = TrackSortContext.library.normalized([field.getComparator(ascending: false)])

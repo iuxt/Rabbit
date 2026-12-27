@@ -235,6 +235,13 @@ final class SFBPlaybackBackend: NSObject, PlaybackBackend {
 
     /// Pause playback
     func pause() {
+        // There is no decoder to pause during a network read. Invalidate the
+        // load before either its success or its direct-open fallback can play
+        // sound. PlaybackManager retains the track and reloads it on play.
+        if state == .ready, currentEntryId != nil, activeDecoder == nil {
+            stop()
+            return
+        }
         guard state == .playing else { return }
         sfbPlayer.pause()
         state = .paused
@@ -456,6 +463,9 @@ final class SFBPlaybackBackend: NSObject, PlaybackBackend {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
 
+            // While opening a replacement, the underlying player still
+            // describes the old decoder. Keep the new load in .ready.
+            if self.state == .ready, self.activeDecoder == nil { return }
             let effectiveState = self.sfbPlayer.playbackState
 
             switch effectiveState {

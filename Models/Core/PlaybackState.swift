@@ -10,7 +10,7 @@ struct PlaybackUIState: Codable {
 }
 
 struct PlaybackState: Codable {
-    static let currentVersion = 1
+    static let currentVersion = 2
     let version: Int
 
     // Track identification
@@ -22,8 +22,10 @@ struct PlaybackState: Codable {
     let trackDuration: Double
 
     // Queue state
-    let queueTrackPaths: [String]
-    let queueTrackIds: [Int64]
+    let queueGeneration: UUID?
+    private(set) var usesAlternateQueue = false
+    private(set) var queueTrackPaths: [String]
+    private(set) var queueTrackIds: [Int64]
     let currentQueueIndex: Int
     let queueSource: String // "library", "folder", "playlist"
     let sourceIdentifier: String? // folder path or playlist ID
@@ -38,10 +40,40 @@ struct PlaybackState: Codable {
     let savedDate: Date
     let appVersion: String
 
+    /// Queue paths are relatively expensive to standardize and don't change
+    /// when playback advances. Reuse this projection until the queue mutates.
+    struct QueueSnapshot: Codable {
+        let generation: UUID
+        let paths: [String]
+        let ids: [Int64]
+
+        init(_ tracks: [Track]) {
+            generation = UUID()
+            paths = tracks.map { $0.libraryPath }
+            ids = tracks.compactMap { $0.trackId }
+        }
+    }
+
+    /// The timer only writes the small progress record. A UUID (not the
+    /// process-local revision) links it to a single on-disk queue.
+    func progressOnly(usesAlternateQueue: Bool) -> PlaybackState {
+        var state = self
+        state.usesAlternateQueue = usesAlternateQueue
+        state.queueTrackPaths = []
+        state.queueTrackIds = []
+        return state
+    }
+
+    mutating func attachQueue(_ snapshot: QueueSnapshot) throws {
+        guard snapshot.generation == queueGeneration else { throw PlaybackStateError.corruptedData }
+        queueTrackPaths = snapshot.paths
+        queueTrackIds = snapshot.ids
+    }
+
     init(
         currentTrack: Track?,
         playbackPosition: Double,
-        queue: [Track],
+        queue: QueueSnapshot,
         currentQueueIndex: Int,
         queueSource: PlaylistManager.QueueSource,
         sourceIdentifier: String? = nil,
@@ -56,8 +88,9 @@ struct PlaybackState: Codable {
         self.playbackPosition = playbackPosition
         self.trackDuration = currentTrack?.duration ?? 0
 
-        self.queueTrackPaths = queue.map { $0.libraryPath }
-        self.queueTrackIds = queue.compactMap { $0.trackId }
+        self.queueGeneration = queue.generation
+        self.queueTrackPaths = queue.paths
+        self.queueTrackIds = queue.ids
         self.currentQueueIndex = currentQueueIndex
 
         // Convert queue source to string
@@ -107,6 +140,8 @@ struct PlaybackState: Codable {
         self.currentTrackId = try container.decodeIfPresent(Int64.self, forKey: .currentTrackId)
         self.playbackPosition = try container.decode(Double.self, forKey: .playbackPosition)
         self.trackDuration = try container.decode(Double.self, forKey: .trackDuration)
+        self.queueGeneration = try container.decodeIfPresent(UUID.self, forKey: .queueGeneration)
+        self.usesAlternateQueue = try container.decodeIfPresent(Bool.self, forKey: .usesAlternateQueue) ?? false
         self.queueTrackPaths = try container.decode([String].self, forKey: .queueTrackPaths)
         self.queueTrackIds = try container.decode([Int64].self, forKey: .queueTrackIds)
         self.currentQueueIndex = try container.decode(Int.self, forKey: .currentQueueIndex)
@@ -120,7 +155,8 @@ struct PlaybackState: Codable {
         self.appVersion = try container.decode(String.self, forKey: .appVersion)
     }
 
-    // Helper to convert back to RepeatMode enum
+    /// Prefer the saved occurrence. When it disappeared, use the next
+    /// surviving row in the original queue, or its final row at end of queue.
     func restoredQueueIndex(in tracks: [Track], originalIndices: [Int]? = nil) -> Int {
         guard !tracks.isEmpty else { return -1 }
         let preferred = originalIndices.map { $0.firstIndex(of: currentQueueIndex) } ?? currentQueueIndex
@@ -135,7 +171,50 @@ struct PlaybackState: Codable {
         if let path = currentTrackPath, let index = tracks.firstIndex(where: { $0.libraryPath == path }) {
             return index
         }
+        if let originalIndices {
+            return originalIndices.firstIndex { $0 >= currentQueueIndex } ?? tracks.count - 1
+        }
         return min(max(0, currentQueueIndex), tracks.count - 1)
+    }
+
+    /// Rebuild occurrences, including duplicates, before publishing any UI state.
+    /// The saved position is meaningful only for the song it came from.
+    func restoredQueue(
+        from available: [Track],
+        isReadable: (URL) -> Bool
+    ) -> (tracks: [Track], index: Int, position: Double)? {
+        let byID = Dictionary(available.compactMap { track in
+            track.trackId.map { ($0, track) }
+        }, uniquingKeysWith: { first, _ in first })
+        var byPath: [String: Track]?
+        var tracks: [Track] = []
+        var originalIndices: [Int] = []
+        tracks.reserveCapacity(queueTrackIds.count)
+        originalIndices.reserveCapacity(queueTrackIds.count)
+        for (index, id) in queueTrackIds.enumerated() {
+            var match = byID[id]
+            if match == nil, queueTrackPaths.indices.contains(index) {
+                if byPath == nil {
+                    byPath = Dictionary(available.map { ($0.libraryPath, $0) }, uniquingKeysWith: { first, _ in first })
+                }
+                match = byPath?[queueTrackPaths[index]]
+            }
+            guard let match else { continue }
+            tracks.append(match.withRowID(UUID()))
+            originalIndices.append(index)
+        }
+
+        guard !tracks.isEmpty, tracks.count * 2 >= queueTrackPaths.count else { return nil }
+        let preferred = restoredQueueIndex(in: tracks, originalIndices: originalIndices)
+        for offset in tracks.indices {
+            let index = (preferred + offset) % tracks.count
+            let track = tracks[index]
+            guard isReadable(track.url) else { continue }
+            let sameTrack = (currentTrackId != nil && track.trackId == currentTrackId)
+                || track.libraryPath == currentTrackPath
+            return (tracks, index, sameTrack ? playbackPosition : 0)
+        }
+        return nil
     }
 
     var repeatModeEnum: RepeatMode {

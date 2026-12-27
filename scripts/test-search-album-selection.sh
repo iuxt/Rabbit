@@ -10,7 +10,7 @@ sed -n '/^enum Icons {/,/^}/p' Utilities/Constants.swift > "$test_dir/Icons.swif
     echo 'import Foundation'
     sed -n '/^protocol SidebarItem:/,/^}/p; /^struct LibrarySidebarItem:/,/^}/p' Views/Components/Sidebar/SidebarProtocol.swift
     echo 'extension Selection {'
-    sed -n '/    private func handleItemSelection(/,/^    }/p; /    private func applyPendingFilter(/,/^    }/p; /    private func handleFilterTypeChange(/,/^    }/p; /    private func updateFilteredItems(/,/^    }/p' Views/Library/LibrarySidebarView.swift | sed 's/private func/func/'
+    sed -n '/    private func handleItemSelection(/,/^    }/p; /    private func applyPendingFilter(/,/^    }/p; /    private func handleFilterTypeChange(/,/^    }/p; /    private func updateFilteredItems(/,/^    }/p; /    private func publishFilteredItems(/,/^    }/p; /    nonisolated private static func sortedRows(/,/^    }/p' Views/Library/LibrarySidebarView.swift | sed 's/private func/func/'
     echo '}'
     echo 'extension ToolbarSearch {'
     sed -n '/    private func handleGlobalSearchChange(/,/^    }/p; /    private func selectAllLibrarySearchResults(/,/^    }/p' Views/Main/ContentView.swift | sed 's/private func/func/'
@@ -25,7 +25,7 @@ enum ArtistParser {
     static func parse(_ value: String, unknownPlaceholder: String) -> [String] { [value] }
     static func normalizeArtistName(_ value: String) -> String { value }
 }
-struct Track: Hashable {
+struct Track: Hashable, Identifiable {
     let id: Int
     var albumId: Int64?
     var album: String
@@ -48,6 +48,8 @@ final class Selection {
     var selectedSidebarItem: LibrarySidebarItem?
     var pendingFilter: LibraryFilterRequest?
     var pendingScrollID: UUID?
+    var groupingTask: Task<Void, Never>?
+    var sortAscending = true
     var searchText = ""
     var filteredItems: [LibraryFilterItem] = []
     var cachedRows: [LibraryFilterItem] = []
@@ -80,6 +82,8 @@ let tracks = [
     Track(id: 5, album: "同名专辑"),
     Track(id: 6, album: "")
 ]
+let artists = LibraryFilterType.artists.getFilterItems(from: [tracks[0], tracks[0], tracks[2]])
+precondition(artists.count == 1 && artists.first?.count == 2)
 let items = LibraryFilterType.albums.getFilterItems(from: tracks)
 precondition(items.count == 4)
 let selection = Selection()
@@ -185,6 +189,22 @@ precondition(toolbarSearch.libraryFilterItem?.isAllItem == true)
 precondition(toolbarSearch.librarySelectedSidebarItem == LibrarySidebarItem(allItemFor: .albums, count: 2))
 precondition(toolbarSearch.libraryCachedTracks.map(\.id) == [4, 2])
 print("Replacing a search after choosing an album restores all ranked matches")
+
+// A new set of grouped rows has fresh UUIDs even if the releases are unchanged.
+let large = Selection()
+large.libraryManager.globalSearchText = "同名"
+large.libraryManager.searchResults = Array(repeating: tracks, count: 50).flatMap { $0 }
+large.updateFilteredItems()
+await large.groupingTask?.value
+let initial = large.filteredItems.first { $0.albumId == 20 }!
+large.selectedFilterItem = initial
+large.selectedSidebarItem = LibrarySidebarItem(filterItem: initial)
+large.sortAscending = false
+large.updateFilteredItems()
+await large.groupingTask?.value
+let sorted = large.filteredItems.first { $0.albumId == 20 }!
+precondition(large.selectedSidebarItem?.id == sorted.id && large.selectedFilterItem?.id == sorted.id)
+print("Regrouping a large search keeps the selected release highlighted")
 SWIFT
 swiftc Models/Core/LibraryFilterItem.swift Models/Enums/LibraryFilterType.swift "$test_dir"/*.swift -o "$test_dir/test"
 "$test_dir/test"

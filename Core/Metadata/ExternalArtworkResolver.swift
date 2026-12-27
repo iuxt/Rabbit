@@ -8,6 +8,24 @@ enum ExternalArtworkResolver {
         AlbumArtFormat.supportedExtensions
     )
 
+    /// An image can match by full filename, stem, album title or a shared
+    /// folder name. Only pass those buckets to the existing priority rules.
+    struct DirectoryIndex {
+        private let byStem: [String: [URL]]
+
+        init(_ images: [URL]) {
+            byStem = Dictionary(grouping: images, by: normalizedStem)
+        }
+
+        func candidates(for audioURL: URL, albumTitle: String?) -> [URL] {
+            var names = Set(genericArtworkNames)
+            names.insert(normalizedToken(audioURL.lastPathComponent))
+            names.insert(normalizedStem(audioURL))
+            if let albumTitle { names.insert(normalizedToken(albumTitle)) }
+            return names.flatMap { byStem[$0] ?? [] }
+        }
+    }
+
     static func artworkURL(
         forAudioURL audioURL: URL,
         candidates: [URL],
@@ -83,11 +101,11 @@ enum ExternalArtworkResolver {
         extensionPriority.firstIndex(of: url.pathExtension.lowercased()) ?? Int.max
     }
 
-    private static func normalizedStem(_ url: URL) -> String {
+    static func normalizedStem(_ url: URL) -> String {
         normalizedToken(url.deletingPathExtension().lastPathComponent)
     }
 
-    private static func normalizedToken(_ value: String) -> String {
+    static func normalizedToken(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: .caseInsensitive, locale: .current)
             .precomposedStringWithCanonicalMapping

@@ -8,13 +8,15 @@ extension DatabaseManager {
         sheets: [URL], audioURLs: [URL], folderId: Int64,
         existing: [String: FullTrack]
     ) async throws -> [(FullTrack, TrackMetadata)] {
+        guard !sheets.isEmpty else { return [] }
+        let sourceIndex = CueSheet.SourceIndex(audioURLs)
         var result: [(FullTrack, TrackMetadata)] = []
         var claimedSources = Set<String>()
         var metadataByPath: [String: TrackMetadata] = [:]
         for sheetURL in sheets.sorted(by: { $0.path < $1.path }) {
             do {
                 let sheet = try CueSheet.read(from: sheetURL)
-                let sources = try sheet.resolveSources(relativeTo: sheetURL, audioURLs: audioURLs)
+                let sources = try sheet.resolveSources(relativeTo: sheetURL, using: sourceIndex)
                 guard claimedSources.isDisjoint(with: sources.map(\.path)) else {
                     throw CueSheet.ParseError.invalidSheet
                 }

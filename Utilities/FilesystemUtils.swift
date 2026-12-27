@@ -21,7 +21,7 @@ enum FilesystemUtils {
 
         guard let enumerator = FileManager.default.enumerator(
             at: folderURL,
-            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
             return nil
@@ -49,8 +49,8 @@ enum FilesystemUtils {
 
             // Read file attributes (batched by OS via getattrlistbulk)
             guard let resourceValues = try? resolved.resourceValues(
-                forKeys: [.contentModificationDateKey, .fileSizeKey]
-            ) else { continue }
+                forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
+            ), resourceValues.isRegularFile == true else { continue }
 
             let relativePath = String(resolved.path.dropFirst(basePath.count))
             let modDate = resourceValues.contentModificationDate?.timeIntervalSince1970 ?? 0

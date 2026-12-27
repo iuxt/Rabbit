@@ -41,6 +41,7 @@ while true {
     total += Int64(buffer.frameLength)
 }
 precondition(total == 44100, "Exact one-second region EOF")
+precondition(region.position == region.length, "EOF must report the end of one CUE segment")
 try region.seek(to: 22050)
 precondition(region.position == 22050, "Seek is relative to the CUE region")
 try region.decode(into: buffer, length: 1)

@@ -178,16 +178,12 @@ enum TrackContextMenu {
         
         // Play Next
         items.append(.button(title: String(appLocalized: "Play Next"), icon: "text.line.first.and.arrowtriangle.forward") {
-            for track in tracks.reversed() {
-                playlistManager.playNext(track)
-            }
+            playlistManager.enqueue(tracks, playNext: true)
         })
         
         // Add to Queue
         items.append(.button(title: String(appLocalized: "Add to Queue"), icon: "text.append") {
-            for track in tracks {
-                playlistManager.addToQueue(track)
-            }
+            playlistManager.enqueue(tracks, playNext: false)
         })
         
         return items

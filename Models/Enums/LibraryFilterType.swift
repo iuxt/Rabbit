@@ -224,36 +224,31 @@ enum LibraryFilterType: String, CaseIterable {
         }
 
         if usesMultiArtistParsing {
-            // Multi-artist parsing with deduplication
-            var normalizedToArtistInfo: [String: (displayName: String, tracks: Set<Track>)] = [:]
+            // Mutate groups in place. Copying a growing Set<Track> for each
+            // occurrence made a single unknown-composer group quadratic.
+            struct Group {
+                var displayName: String
+                var rows = Set<Track.ID>()
 
-            for track in tracks {
-                let value = getValue(from: track)
-                let artists = ArtistParser.parse(value, unknownPlaceholder: unknownPlaceholder)
-
-                for artist in artists {
-                    let normalizedName = ArtistParser.normalizeArtistName(artist)
-
-                    if var existing = normalizedToArtistInfo[normalizedName] {
-                        // Add track to existing artist
-                        existing.tracks.insert(track)
-
-                        // Keep the "better" display name (usually longer with more formatting)
-                        if artist.count > existing.displayName.count {
-                            existing.displayName = artist
-                        }
-
-                        normalizedToArtistInfo[normalizedName] = existing
-                    } else {
-                        // New artist
-                        normalizedToArtistInfo[normalizedName] = (displayName: artist, tracks: [track])
-                    }
+                mutating func include(_ id: Track.ID, as artist: String) {
+                    rows.insert(id)
+                    if artist.count > displayName.count { displayName = artist }
                 }
             }
 
-            // Convert to filter items using the best display name
-            return normalizedToArtistInfo.map { _, info in
-                LibraryFilterItem(name: info.displayName, count: info.tracks.count, filterType: self)
+            var groups: [String: Group] = [:]
+            let unknown = unknownPlaceholder
+            for track in tracks {
+                if Task.isCancelled { return [] }
+                let value = getValue(from: track)
+                let artists = value.isEmpty ? [unknown] : ArtistParser.parse(value, unknownPlaceholder: unknown)
+                for artist in artists {
+                    let key = ArtistParser.normalizeArtistName(artist)
+                    groups[key, default: Group(displayName: artist)].include(track.id, as: artist)
+                }
+            }
+            return groups.values.map {
+                LibraryFilterItem(name: $0.displayName, count: $0.rows.count, filterType: self)
             }
         } else {
             // Generic handling (unchanged)

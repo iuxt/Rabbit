@@ -12,7 +12,7 @@ extension DatabaseManager {
         _ batch: [(url: URL, folderId: Int64)],
         hardRefresh: Bool = false,
         existingFullTracksByPath: [String: FullTrack] = [:],
-        modificationDates: [URL: Date] = [:],
+        fileVersions: [URL: ScannedFileVersion],
         scanState: ScanState? = nil,
         folderName: String? = nil,
         totalFilesInFolder: Int? = nil,
@@ -42,7 +42,7 @@ extension DatabaseManager {
                             folderId: item.folderId,
                             hardRefresh: hardRefresh,
                             existingFullTracksByPath: existingFullTracksByPath,
-                            modificationDates: modificationDates
+                            fileVersion: fileVersions[item.url]
                         )
                     }
                 }
@@ -170,92 +170,39 @@ extension DatabaseManager {
         folderId: Int64,
         hardRefresh: Bool = false,
         existingFullTracksByPath: [String: FullTrack] = [:],
-        modificationDates: [URL: Date] = [:]
+        fileVersion: ScannedFileVersion? = nil
     ) async -> (URL, TrackProcessResult) {
-        do {
-            // Look up the prefetched FullTrack directly — no per-file DB read. The
-            // previous code fetched a lightweight `Track` here then re-queried the
-            // (serial) DB queue for its `FullTrack` on every already-known file,
-            // which serialized the whole TaskGroup during incremental scans.
-            // Standardize the lookup key to match how the dictionary is built (and how
-            // the scan enumerates files), so symlink-resolved / un-trailing-slashed
-            // paths don't cause a false miss and a duplicate insert.
-            if let existingFullTrack = existingFullTracksByPath[fileURL.standardizedFileURL.path] {
-                // Re-extract complete metadata on hardRefresh, or when the stored
-                // duration is unusable: a zero duration means the original parse
-                // failed (e.g. the file was still an undownloaded cloud-sync
-                // placeholder at import time), and hydration does not change
-                // mtime, so the modification-date skip below would never heal it.
-                if hardRefresh || HelperUtils.needsMetadataHealing(existingFullTrack.duration) {
-                    let metadata = await MetadataEngine.extractMetadata(from: fileURL)
-                    guard metadata.readSucceeded else {
-                        return (fileURL, .failed(DatabaseError.scanFailed("Cannot read metadata: \(fileURL.path)")))
-                    }
-
-                    var updatedTrack = existingFullTrack
-                    let hasChanges = updateTrackIfNeeded(&updatedTrack, with: metadata, at: fileURL)
-
-                    // Failed reads retain the old metadata and modification date,
-                    // allowing a later scan to retry instead of caching a failure.
-                    if hasChanges {
-                        return (fileURL, .update(updatedTrack, metadata))
-                    }
-                    return (fileURL, .skipped)
-                }
-
-                // Check if file has been modified. Prefer the modification date
-                // captured during enumeration (the enumerator already stated every
-                // file) instead of stating the file a second time.
-                let modDate: Date?
-                if let cached = modificationDates[fileURL] {
-                    modDate = cached
-                } else if let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path) {
-                    modDate = attributes[.modificationDate] as? Date
-                } else {
-                    modDate = nil
-                }
-                if let modDate, let storedModDate = existingFullTrack.dateModified {
-                    let timeDifference = abs(modDate.timeIntervalSince(storedModDate))
-
-                    if timeDifference > 1.0 {
-                        // File modified, extract fresh metadata
-                        let metadata = await MetadataEngine.extractMetadata(from: fileURL)
-                        guard metadata.readSucceeded else {
-                            return (fileURL, .failed(DatabaseError.scanFailed("Cannot read metadata: \(fileURL.path)")))
-                        }
-
-                        var updatedTrack = existingFullTrack
-                        let hasChanges = updateTrackIfNeeded(&updatedTrack, with: metadata, at: fileURL)
-
-                        if hasChanges {
-                            return (fileURL, .update(updatedTrack, metadata))
-                        } else {
-                            return (fileURL, .skipped)
-                        }
-                    }
-                }
-
-                // File not modified, skip
+        let existing = existingFullTracksByPath[fileURL.standardizedFileURL.path]
+        if let existing {
+            // Cloud hydration can leave the timestamp unchanged. A failed first
+            // read or a missing version must never qualify for the fast path.
+            let forceRead = hardRefresh || HelperUtils.needsMetadataHealing(existing.duration)
+            if !forceRead,
+               let modified = fileVersion?.modified, let stored = existing.dateModified,
+               let size = fileVersion?.size, size == existing.fileSize,
+               // GRDB serializes dates at millisecond precision.
+               abs(modified.timeIntervalSince(stored)) < 0.001 {
                 return (fileURL, .skipped)
             }
-            
-            // New track - extract metadata
-            let metadata = await MetadataEngine.extractMetadata(from: fileURL)
-            guard metadata.readSucceeded else {
-                return (fileURL, .failed(DatabaseError.scanFailed("Cannot read metadata: \(fileURL.path)")))
-            }
-            
-            var fullTrack = FullTrack(url: fileURL)
-            fullTrack.folderId = folderId
-            applyMetadataToTrack(&fullTrack, from: metadata, at: fileURL)
-            
-            return (fileURL, .new(fullTrack, metadata))
-        } catch {
-            Logger.error("Error processing file \(fileURL.lastPathComponent): \(error)")
-            return (fileURL, .skipped)
         }
+
+        let metadata = await MetadataEngine.extractMetadata(from: fileURL)
+        guard metadata.readSucceeded else {
+            return (fileURL, .failed(DatabaseError.scanFailed("Cannot read metadata: \(fileURL.path)")))
+        }
+        if var updatedTrack = existing {
+            guard updateTrackIfNeeded(&updatedTrack, with: metadata, at: fileURL) else {
+                return (fileURL, .skipped)
+            }
+            return (fileURL, .update(updatedTrack, metadata))
+        }
+
+        var fullTrack = FullTrack(url: fileURL)
+        fullTrack.folderId = folderId
+        applyMetadataToTrack(&fullTrack, from: metadata, at: fileURL)
+        return (fileURL, .new(fullTrack, metadata))
     }
-    
+
     /// Process a new track with normalized data
     func processNewTrack(_ track: FullTrack, metadata: TrackMetadata, in db: Database, cache: ScanLookupCache? = nil) throws {
         var mutableTrack = track

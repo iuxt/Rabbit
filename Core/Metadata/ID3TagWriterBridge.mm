@@ -33,6 +33,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace {
 
@@ -192,25 +193,25 @@ PTID3ContainerKind probeContainer(const char *path)
     }
     try {
         if(containerIsSupported<TagLib::Ogg::Vorbis::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindVorbis;
         }
     } catch(const std::exception &) {
     }
     try {
         if(containerIsSupported<TagLib::Ogg::FLAC::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindOggFLAC;
         }
     } catch(const std::exception &) {
     }
     try {
         if(containerIsSupported<TagLib::Ogg::Opus::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindOpus;
         }
     } catch(const std::exception &) {
     }
     try {
         if(containerIsSupported<TagLib::Ogg::Speex::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindSpeex;
         }
     } catch(const std::exception &) {
     }
@@ -561,7 +562,45 @@ TagLib::ID3v2::Version versionForTag(const Tag *tag)
 
 // Keep the original Xiph field lists intact, including duplicate values and
 // noncanonical numbers such as 02/10. Only touch explicitly edited fields.
-bool writeFLAC(const char *path, const PTID3MetadataOperation *operations, size_t count)
+void preserveXiphNumberPair(
+    TagLib::Ogg::XiphComment *tag,
+    const char *numberKey,
+    const char *totalKey,
+    const PTID3MetadataOperation *number,
+    const PTID3MetadataOperation *total
+)
+{
+    if(number == nullptr && total == nullptr) {
+        return;
+    }
+    const auto &fields = tag->fieldListMap();
+    const auto existing = fields.find(numberKey);
+    if(existing == fields.end() || existing->second.isEmpty()) {
+        return;
+    }
+    // Xiph uses separate fields, but some taggers encode e.g. 02/10. Only
+    // split a numeric pair when one of its components is explicitly edited.
+    const auto raw = existing->second.front().to8Bit(true);
+    const auto slash = raw.find('/');
+    if(slash == std::string::npos || slash == 0 || slash + 1 == raw.size() ||
+       raw.find_first_not_of("0123456789") != slash ||
+       raw.find_first_not_of("0123456789", slash + 1) != std::string::npos) {
+        return;
+    }
+    if(number == nullptr) {
+        auto numbers = existing->second;
+        numbers.front() = String(raw.substr(0, slash), String::UTF8);
+        tag->removeFields(numberKey);
+        for(const auto &value : numbers) {
+            tag->addField(numberKey, value, false);
+        }
+    } else if(total == nullptr && fields.find(totalKey) == fields.end()) {
+        tag->addField(totalKey, String(raw.substr(slash + 1), String::UTF8));
+    }
+}
+
+template<typename File>
+bool writeXiph(const char *path, const PTID3MetadataOperation *operations, size_t count)
 {
     static constexpr const char *keys[] = {
         "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "COMPOSER", "GENRE",
@@ -569,15 +608,34 @@ bool writeFLAC(const char *path, const PTID3MetadataOperation *operations, size_
         "BPM", "COMPILATION", "DESCRIPTION", "LYRICS"
     };
     static_assert(std::size(keys) == PTID3MetadataFieldEmbeddedArtwork);
-    TagLib::FLAC::File file(path);
-    if(!file.isValid() || file.readOnly() || file.hasID3v2Tag()) {
+    File file(path);
+    if(!file.isValid() || file.readOnly()) {
         return false;
     }
-    auto *tag = file.xiphComment(true);
+    constexpr bool nativeFLAC = std::is_same_v<File, TagLib::FLAC::File>;
+    constexpr auto maxFLACBlockSize = 0xFFFFFFu;
+    TagLib::Ogg::XiphComment *tag;
+    if constexpr(nativeFLAC) {
+        if(file.hasID3v2Tag()) {
+            return false;
+        }
+        tag = file.xiphComment(true);
+    } else {
+        tag = file.tag();
+    }
+    if(tag == nullptr) {
+        return false;
+    }
+    preserveXiphNumberPair(tag, "TRACKNUMBER", "TRACKTOTAL",
+        findOperation(PTID3MetadataFieldTrackNumber, operations, count),
+        findOperation(PTID3MetadataFieldTrackTotal, operations, count));
+    preserveXiphNumberPair(tag, "DISCNUMBER", "DISCTOTAL",
+        findOperation(PTID3MetadataFieldDiscNumber, operations, count),
+        findOperation(PTID3MetadataFieldDiscTotal, operations, count));
     for(size_t i = 0; i < count; ++i) {
         const auto &op = operations[i];
         if(op.field == PTID3MetadataFieldEmbeddedArtwork) {
-            file.removePictures();
+            if constexpr(nativeFLAC) { file.removePictures(); }
             tag->removeAllPictures();
             if(op.action == PTID3PatchActionSet) {
                 auto *picture = new TagLib::FLAC::Picture;
@@ -585,7 +643,16 @@ bool writeFLAC(const char *path, const PTID3MetadataOperation *operations, size_
                 picture->setMimeType(op.value);
                 picture->setData(ByteVector(reinterpret_cast<const char *>(op.data),
                                             static_cast<unsigned int>(op.dataSize)));
-                file.addPicture(picture);
+                if constexpr(nativeFLAC) {
+                    file.addPicture(picture);
+                    // TagLib drops an oversized block on save and still reports
+                    // success. Check the picture header as well as its payload.
+                    if(picture->render().size() > maxFLACBlockSize) {
+                        throw std::length_error("The FLAC picture exceeds the 24-bit metadata block limit.");
+                    }
+                } else {
+                    tag->addPicture(picture);
+                }
             }
         } else {
             const auto key = keys[op.field];
@@ -593,6 +660,13 @@ bool writeFLAC(const char *path, const PTID3MetadataOperation *operations, size_
             if(op.action == PTID3PatchActionSet) {
                 tag->addField(key, String(op.value, String::UTF8));
             }
+        }
+    }
+    if constexpr(nativeFLAC || std::is_same_v<File, TagLib::Ogg::FLAC::File>) {
+        // Ogg FLAC stores Base64 pictures in the comment itself. TagLib can
+        // silently remove all pictures to make this block fit.
+        if(tag->render(false).size() > maxFLACBlockSize) {
+            throw std::length_error("The FLAC comment exceeds the 24-bit metadata block limit.");
         }
     }
     return file.save();
@@ -722,7 +796,19 @@ bool PTID3WriteMetadataAtPath(
             );
             return false;
         case PTID3ContainerKindFLAC:
-            saved = writeFLAC(path, operations, operationCount);
+            saved = writeXiph<TagLib::FLAC::File>(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindVorbis:
+            saved = writeXiph<TagLib::Ogg::Vorbis::File>(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindOggFLAC:
+            saved = writeXiph<TagLib::Ogg::FLAC::File>(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindOpus:
+            saved = writeXiph<TagLib::Ogg::Opus::File>(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindSpeex:
+            saved = writeXiph<TagLib::Ogg::Speex::File>(path, operations, operationCount);
             break;
         case PTID3ContainerKindNativeMetadata:
         case PTID3ContainerKindNone:

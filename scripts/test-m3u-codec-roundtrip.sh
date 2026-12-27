@@ -73,6 +73,11 @@ precondition(schemeEntry.contains("/Music/Encoded Name.m4a"),
              "file:// scheme entry should be percent-decoded, got: \(schemeEntry)")
 print("percent-decode: scheme entry decoded OK")
 
+let sharedPaths = M3UPlaylistCodec.Paths(musicFolder: musicRoot, playlistFileURL: playlistFile)
+precondition(sharedPaths.variations(for: "./../a/./c/../song.flac").first == "/Music/a/song.flac")
+precondition(sharedPaths.variations(for: "../../../../../song.flac").first == "/song.flac")
+precondition(sharedPaths.variations(for: "a\\b\\file.flac").first == "/Music/playlists/a/b/file.flac")
+
 // A bare path with a literal % should NOT be decoded. The literal "%20" stays as-is.
 let literalPercent = M3UPlaylistCodec.pathVariations(
     for: "/Music/50%20Cool.flac",
@@ -106,6 +111,40 @@ precondition(!localTmp.contains("/Volumes/tmp/x.flac"),
              "Bare local path must not be rewritten to /Volumes/..., got: \(localTmp)")
 print("/Volumes heuristic: bare local path not fabricated OK")
 
+// '#' begins a directive, backslashes normally separate folders, and a
+// newline would otherwise introduce a second row.
+for name in ["#intro.flac", " #intro.flac", "a\\b.flac", "c\nd.flac", "x\r\ny.flac", "100%20.flac"] {
+    let url = playlistFile.deletingLastPathComponent().appendingPathComponent(name)
+    let text = M3UPlaylistCodec.render(trackURLs: [url], musicFolder: musicRoot, playlistFileURL: playlistFile)
+    let entries = M3UPlaylistCodec.parseTrackEntries(from: text)
+    precondition(entries.count == 1)
+    let found = M3UPlaylistCodec.pathVariations(for: entries[0], musicFolder: musicRoot, playlistFileURL: playlistFile)
+    precondition(found.first == url.path, "Failed to restore \(name.debugDescription): \(found)")
+}
+
+// Keep directives bound to distinct occurrences of the same path, including
+// offline occurrences. Unknown notes must not disappear on removal.
+let id = UUID()
+let first = M3UPlaylistCodec.Entry(path: "A", rowID: UUID())
+let second = M3UPlaylistCodec.Entry(path: "A", rowID: UUID())
+let offline = M3UPlaylistCodec.Entry(path: "B", rowID: nil)
+let extra = M3UPlaylistCodec.Entry(path: "C", rowID: UUID())
+let original = "\u{feff}#EXTM3U\n#PLAYLIST:My list\n#EXTINF:1,one\nA\n#note\n#EXTINF:2,offline\nB\n#EXTINF:3,two\n#EXTVLCOPT:start-time=4\nA\n#footer\n"
+precondition(M3UPlaylistCodec.parseTrackEntries(from: original) == ["A", "B", "A"])
+let moved = M3UPlaylistCodec.renderEdit(source: original, original: [first, offline, second],
+                                       ordered: [second, first, extra], id: id)
+precondition(moved.entries == [second, offline, first, extra])
+precondition(moved.content == [
+    "#EXTM3U", "#RABBIT-ID:\(id)", "#PLAYLIST:My list", "#EXTINF:3,two", "#EXTVLCOPT:start-time=4",
+    "A", "#note", "#EXTINF:2,offline", "B", "#EXTINF:1,one", "A", "C", "#footer", ""
+].joined(separator: "\r\n"))
+let removed = M3UPlaylistCodec.renderEdit(source: moved.content, original: moved.entries,
+                                         ordered: [first], id: id)
+precondition(removed.entries == [offline, first])
+precondition(removed.content.contains("#EXTINF:1,one\r\nA"))
+precondition(removed.content.contains("#note\r\n#EXTINF:2,offline\r\nB"))
+precondition(!removed.content.contains("two") && !removed.content.contains("#EXTVLCOPT:"))
+precondition(removed.content.hasSuffix("#footer\r\n"))
 print("All M3U codec round-trip tests passed")
 SWIFT
 

@@ -14,7 +14,7 @@ struct OnlineTagCandidate: Sendable {
 }
 enum AlbumArtFormat {
     static let supportedExtensions = ["jpg", "jpeg", "png"]
-    static let knownFilenames = ["cover", "folder", "album"]
+    static let knownFilenames = ["cover", "folder", "album", "front", "artwork"]
     static let maxArtworkSize = 20 * 1024 * 1024
     static func isSupported(_ ext: String) -> Bool { supportedExtensions.contains(ext.lowercased()) }
 }
@@ -72,23 +72,44 @@ func expect(_ condition: Bool, _ message: String) { if !condition { fatalError(m
         try Data("audio".utf8).write(to: audio)
         let store = DownloadedArtworkFileStore()
         let image = Data("jpeg".utf8)
-        let albumURL = try await store.save(image, for: audio, album: "Album", matchedAlbum: "Album")
+        let albumURL = try await store.save(image, for: audio, album: "Record", matchedAlbum: "Record")
         let savedAlbumImage = try Data(contentsOf: albumURL)
-        expect(albumURL.lastPathComponent == "Album.jpg" && savedAlbumImage == image,
+        expect(albumURL.lastPathComponent == "Record.jpg" && savedAlbumImage == image,
                "Matching albums should save a JPEG named after the album")
         do {
-            _ = try await store.save(Data("replacement".utf8), for: audio, album: "Album", matchedAlbum: "Album")
+            _ = try await store.save(Data("replacement".utf8), for: audio, album: "Record", matchedAlbum: "Record")
             fatalError("Existing artwork must not be replaced")
         } catch ArtworkDownloadError.existingArtwork { }
         expect(try Data(contentsOf: albumURL) == image, "Existing artwork must remain untouched")
-        let titleSong = root.appendingPathComponent("Album.flac")
+        let titleSong = root.appendingPathComponent("Record.flac")
         try Data("audio".utf8).write(to: titleSong)
-        let individual = try await store.saveManual(Data("single".utf8), for: titleSong, album: "Album", overwrite: true)
-        expect(individual.lastPathComponent == "Album.flac.jpg", "A title track needs a distinct JPEG")
+        let individual = try await store.saveManual(Data("single".utf8), for: titleSong, album: "Record", overwrite: true)
+        expect(individual.lastPathComponent == "Record.flac.jpg", "A title track needs a distinct JPEG")
         expect(try Data(contentsOf: albumURL) == image, "Must preserve shared album image")
         expect(ExternalArtworkResolver.artworkURL(forAudioURL: titleSong, candidates: [albumURL, individual],
-                                                 albumTitle: "Album") == individual, "Prefer song-specific cover")
+                                                 albumTitle: "Record") == individual, "Prefer song-specific cover")
         try FileManager.default.removeItem(at: albumURL)
+        try FileManager.default.removeItem(at: individual)
+        for title in ["Front", "Cover", "FOLDER", "album", "Artwork", "Record", "Record.flac"] {
+            let isolated = try await store.save(image, for: audio, album: title, matchedAlbum: title)
+            expect(isolated.lastPathComponent == "Song.flac.jpg", "Ambiguous album must use a file-specific cover")
+            expect(ExternalArtworkResolver.artworkURL(forAudioURL: titleSong, candidates: [isolated],
+                                                       albumTitle: "Unrelated") == nil, "Another album must not inherit this cover")
+            try FileManager.default.removeItem(at: isolated)
+        }
+        let namesake = root.appendingPathComponent("Song .mp3")
+        try Data("other".utf8).write(to: namesake)
+        let specific = try await store.save(image, for: audio, album: "", matchedAlbum: "")
+        expect(specific.lastPathComponent == "Song.flac.jpg", "Same stem in different formats must stay isolated")
+        try FileManager.default.removeItem(at: specific)
+        try FileManager.default.removeItem(at: namesake)
+        let fullNamesake = root.appendingPathComponent("Song.flac.mp3")
+        try Data("other".utf8).write(to: fullNamesake)
+        do {
+            _ = try await store.save(image, for: audio, album: "Front", matchedAlbum: "Front")
+            fatalError("A conflicting fallback name must not be published")
+        } catch ArtworkDownloadError.unsafeDestination {}
+        try FileManager.default.removeItem(at: fullNamesake)
         let songURL = try await store.save(image, for: audio, album: "Different", matchedAlbum: "Other")
         expect(songURL.lastPathComponent == "Song.jpg", "Mismatched albums should use the song filename")
         do {

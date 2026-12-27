@@ -19,6 +19,7 @@ actor TrackThumbnailCache {
     }
 
     private let loader: Loader
+    private let delay: @Sendable (UInt64) async throws -> Void
     private let pendingLimit: Int
     private let workerLimit: Int
     private nonisolated let memory: ThumbnailMemoryCache
@@ -29,9 +30,13 @@ actor TrackThumbnailCache {
     // 4,096 thumbnails at at most 80×80 RGBA pixels use about 100 MiB of bitmap
     // storage. Keep a 4,000-track library warm without retaining original artwork.
     init(cacheLimit: Int = 4096, pendingLimit: Int = 64, workerLimit: Int = 2,
-         missLifetime: TimeInterval = 60, loader: @escaping Loader = { await TrackThumbnailCache.load($0) }) {
+         missLifetime: TimeInterval = 60,
+         now: @escaping @Sendable () -> Date = { Date() },
+         delay: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
+         loader: @escaping Loader = { await TrackThumbnailCache.load($0) }) {
         precondition(cacheLimit > 0 && pendingLimit > 0 && workerLimit > 0)
-        self.memory = ThumbnailMemoryCache(limit: cacheLimit, missLifetime: missLifetime)
+        self.memory = ThumbnailMemoryCache(limit: cacheLimit, missLifetime: missLifetime, now: now)
+        self.delay = delay
         self.pendingLimit = pendingLimit
         self.workerLimit = workerLimit
         self.loader = loader
@@ -51,7 +56,7 @@ actor TrackThumbnailCache {
             return entry.image
         }
         if delayIfMissing > 0 {
-            do { try await Task.sleep(nanoseconds: delayIfMissing) }
+            do { try await delay(delayIfMissing) }
             catch { return nil }
             return await image(for: request, prefetch: prefetch)
         }
@@ -186,13 +191,15 @@ private final class ThumbnailMemoryCache: @unchecked Sendable {
     private let lock = NSLock()
     private let limit: Int
     private let missLifetime: TimeInterval
+    private let now: @Sendable () -> Date
     private var entries: [ArtworkRequest: Entry] = [:]
     private var newest: ArtworkRequest?
     private var oldest: ArtworkRequest?
 
-    init(limit: Int, missLifetime: TimeInterval) {
+    init(limit: Int, missLifetime: TimeInterval, now: @escaping @Sendable () -> Date) {
         self.limit = limit
         self.missLifetime = missLifetime
+        self.now = now
     }
 
     var count: Int {
@@ -203,7 +210,7 @@ private final class ThumbnailMemoryCache: @unchecked Sendable {
     func lookup(_ request: ArtworkRequest) -> TrackThumbnailCache.CachedImage? {
         lock.lock(); defer { lock.unlock() }
         guard let entry = entries[request] else { return nil }
-        if let expiry = entry.expiresAt, expiry <= Date() {
+        if let expiry = entry.expiresAt, expiry <= now() {
             unlink(entry)
             entries.removeValue(forKey: request)
             return nil
@@ -224,7 +231,7 @@ private final class ThumbnailMemoryCache: @unchecked Sendable {
             entries.removeValue(forKey: oldest)
         }
         prepend(Entry(result: .init(image: image),
-                      expiresAt: image == nil ? Date().addingTimeInterval(missLifetime) : nil), for: request)
+                      expiresAt: image == nil ? now().addingTimeInterval(missLifetime) : nil), for: request)
     }
 
     func removeAll() {

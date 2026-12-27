@@ -20,7 +20,10 @@ final class PlaylistManager: ObservableObject {
     @Published var currentPlaylist: Playlist?
     @Published var isShuffleEnabled: Bool = false
     @Published var repeatMode: RepeatMode = .off
-    @Published var currentQueue: [Track] = []
+    @Published var currentQueue: [Track] = [] {
+        didSet { queueRevision &+= 1 }
+    }
+    private(set) var queueRevision: UInt64 = 0
     @Published var currentQueueIndex: Int = -1
     @Published var currentQueueSource: QueueSource = .library
     @Published var showingCreatePlaylistModal = false

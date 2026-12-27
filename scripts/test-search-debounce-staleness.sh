@@ -206,6 +206,12 @@ struct TitleSortContext {
 
         let table = TableHarness()
         let order = [KeyPathComparator(\Track.title)]
+        table.tracks = [Track(id: 2), Track(id: 1)]
+        table.performBackgroundSort(with: [])
+        expect(table.sortedTracks.map(\.id) == [2, 1] && table.sortTask == nil, "Relevance must preserve FTS rank")
+        table.performBackgroundSort(with: order)
+        await table.sortTask?.value
+        expect(table.sortedTracks.map(\.id) == [1, 2], "Explicit title sorting must still work")
         // An older, slower sort finishes after the current one.
         let sortGate = Gate()
         table.tracks = [Track(id: 2, gate: sortGate), Track(id: 1, gate: sortGate)]

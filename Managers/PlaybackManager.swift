@@ -244,48 +244,19 @@ final class PlaybackManager: NSObject, ObservableObject {
         )
     }
     
-    func prepareTrackForRestoration(_ track: Track, at position: Double) {
+    func prepareTrackForRestoration(_ track: Track, fullTrack: FullTrack, at position: Double) {
+        invalidatePlaybackRequests()
         restoredUITrack = nil
-        let requestGeneration = beginPlaybackRequest()
-        
-        Task { [weak self, track, requestGeneration] in
-            guard let self else { return }
-            do {
-                guard let fullTrack = try await track.fullTrack(using: self.libraryManager.databaseManager.dbQueue) else {
-                    await MainActor.run {
-                        guard self.isCurrentPlaybackRequest(requestGeneration) else { return }
-                        Logger.error("Failed to fetch track data for restoration")
-                    }
-                    return
-                }
-                
-                await MainActor.run {
-                    guard self.isCurrentPlaybackRequest(requestGeneration) else { return }
-                    self.currentTrack = track
-                    self.currentFullTrack = fullTrack
-                    self.restoredPosition = position
-                    self.currentTime = position
-                    self.resetProgressResolution(engineProgress: position)
-                    self.wantsPlaybackActive = false
-                    self.isPlaying = false
-                    
-                    self.nowPlayingManager.updateNowPlayingInfo(
-                        track: track,
-                        currentTime: position,
-                        isPlaying: false
-                    )
-                    
-                    Logger.info("Prepared track for restoration at position: \(position)")
-                }
-            } catch {
-                await MainActor.run {
-                    guard self.isCurrentPlaybackRequest(requestGeneration) else { return }
-                    Logger.error("Failed to prepare track for restoration: \(error)")
-                }
-            }
-        }
+        currentTrack = track
+        currentFullTrack = fullTrack
+        restoredPosition = position
+        currentTime = position
+        resetProgressResolution(engineProgress: position)
+        wantsPlaybackActive = false
+        isPlaying = false
+        updateNowPlayingInfo()
     }
-    
+
     // MARK: - Playback Controls
     
     func playTrack(_ track: Track) {
@@ -303,6 +274,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
             let generation = beginPlaybackRequest()
             let queue = playlistManager.currentQueue
+            let queueRevision = playlistManager.queueRevision
             let index = playlistManager.currentQueueIndex
             let repeatMode = playlistManager.repeatMode
             Task { [weak self] in
@@ -311,7 +283,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                 }.value
                 guard let self, self.isCurrentPlaybackRequest(generation),
                       self.playlistManager.currentQueueIndex == index,
-                      self.playlistManager.currentQueue.map(\.libraryPath) == queue.map(\.libraryPath) else { return }
+                      self.playlistManager.queueRevision == queueRevision else { return }
                 if let next {
                     self.playlistManager.playFromQueue(at: next)
                 } else {
@@ -401,8 +373,9 @@ final class PlaybackManager: NSObject, ObservableObject {
         if setPendingPlaybackRestoreIntent(shouldResume: true) {
             return true
         }
-        guard !isPlaying else { return false }
-        togglePlayPause()
+        guard !isPlaying, currentTrack != nil, restoredUITrack == nil else { return false }
+        cancelMetadataRestoreForPlaybackChange()
+        playLoadedTrack()
         return true
     }
 
@@ -421,8 +394,9 @@ final class PlaybackManager: NSObject, ObservableObject {
         if setPendingPlaybackRestoreIntent(shouldResume: false) {
             return true
         }
-        guard isPlaying else { return false }
-        togglePlayPause()
+        guard isPlaying || wantsPlaybackActive else { return false }
+        cancelMetadataRestoreForPlaybackChange()
+        pauseLoadedTrack()
         return true
     }
     
@@ -450,22 +424,35 @@ final class PlaybackManager: NSObject, ObservableObject {
         if togglePendingPlaybackRestoreIntent() {
             return
         }
-        recordSupersededMetadataFallback(shouldPlay: !isPlaying)
+        // A pre-buffering backend has accepted play but is not audible yet.
+        // Toggle the outstanding intent, just as during a restore above.
+        let shouldPause = isPlaying || (wantsPlaybackActive && audioPlayer.state == .ready)
+        recordSupersededMetadataFallback(shouldPlay: !shouldPause)
         cancelMetadataRestoreForPlaybackChange()
-        
-        if isPlaying {
-            wantsPlaybackActive = false
-            audioPlayer.pause()
-            setPlaybackActive(false)
+
+        if shouldPause {
+            pauseLoadedTrack()
+        } else {
+            playLoadedTrack()
+        }
+    }
+
+    // Only a toggle is debounced. A subsequent explicit command (e.g. from
+    // Control Center) must always be allowed to reverse the last command.
+    private func pauseLoadedTrack() {
+        wantsPlaybackActive = false
+        audioPlayer.pause()
+        setPlaybackActive(false)
+    }
+
+    private func playLoadedTrack() {
+        guard let track = currentTrack, restoredUITrack == nil else { return }
+        if let fullTrack = currentFullTrack, audioPlayer.state != .paused, audioPlayer.state != .playing {
+            startPlayback(of: fullTrack, lightweightTrack: track)
         } else {
             wantsPlaybackActive = true
-            if let fullTrack = currentFullTrack, let track = currentTrack, audioPlayer.state != .paused {
-                startPlayback(of: fullTrack, lightweightTrack: track)
-            } else {
-                wantsPlaybackActive = true
-                audioPlayer.resume()
-                syncPlaybackStateWithEngine()
-            }
+            audioPlayer.resume()
+            syncPlaybackStateWithEngine()
         }
     }
     
@@ -973,6 +960,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     func seekTo(time: Double) {
+        guard time.isFinite else { return }
         if deferMetadataEditSeekIfNeeded(time: time) {
             return
         }
@@ -983,9 +971,13 @@ final class PlaybackManager: NSObject, ObservableObject {
         // errors when the DB-stored duration differs from the actual track
         // duration, this happens in edge-cases for MP3, although it is fixed
         // in MetadataEngine so hard refresh on library should resolve this.
-        let engineDuration = audioPlayer.duration
-        let clampedTime = engineDuration > 0 ? min(time, engineDuration) : time
-        audioPlayer.seek(to: clampedTime)
+        guard let currentTrack else { return }
+        let loaded = audioPlayer.state == .playing || audioPlayer.state == .paused
+        let duration = loaded ? audioPlayer.duration : currentTrack.duration
+        let clampedTime = max(0, duration > 0 ? min(time, duration) : time)
+        // Before the first play (and after an engine reload), the requested
+        // position belongs to the next load. A live decoder must accept it.
+        if loaded, !audioPlayer.seek(to: clampedTime) { return }
         currentTime = clampedTime
         resetProgressResolution(engineProgress: clampedTime)
         restoredPosition = clampedTime
@@ -996,10 +988,8 @@ final class PlaybackManager: NSObject, ObservableObject {
             userInfo: ["time": clampedTime]
         )
 
-        if let track = currentTrack {
-            nowPlayingManager.updateNowPlayingInfo(
-                track: track, currentTime: clampedTime, isPlaying: isPlaying)
-        }
+        nowPlayingManager.updateNowPlayingInfo(
+            track: currentTrack, currentTime: clampedTime, isPlaying: isPlaying)
     }
 
     func setVolume(_ newVolume: Float) {
@@ -1217,7 +1207,8 @@ final class PlaybackManager: NSObject, ObservableObject {
                 audioPlayer.resume()
                 syncPlaybackStateWithEngine()
             }
-        } else if canControlSettlingEngine, audioPlayer.state == .playing {
+        } else if canControlSettlingEngine,
+                  audioPlayer.state == .playing || audioPlayer.state == .ready {
             audioPlayer.pause()
             setPlaybackActive(false)
         }
@@ -1406,7 +1397,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
         case .deferEditedTrack:
             metadataEditSuspension = suspension
-            if synchronizeActiveMetadataRestore(with: suspension) {
+            if synchronizeActiveMetadataRestore(with: suspension) == .applied {
                 Logger.info("Updated edited-track intent during metadata restoration")
                 return true
             }
@@ -1461,7 +1452,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
         metadataEditSuspension = suspension
         let synchronizedRestore = synchronizeActiveMetadataRestore(with: suspension)
-        if !synchronizedRestore {
+        if synchronizedRestore == .inactive {
             wantsPlaybackActive = false
             stopStateSaveTimer()
         }
@@ -1479,7 +1470,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
         metadataEditSuspension = suspension
         let synchronizedRestore = synchronizeActiveMetadataRestore(with: suspension)
-        if !synchronizedRestore {
+        if synchronizedRestore == .inactive {
             wantsPlaybackActive = false
             stopStateSaveTimer()
         }
@@ -1497,7 +1488,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
         metadataEditSuspension = suspension
         let synchronizedRestore = synchronizeActiveMetadataRestore(with: suspension)
-        if !synchronizedRestore {
+        if synchronizedRestore == .inactive {
             wantsPlaybackActive = false
             stopStateSaveTimer()
         }
@@ -1546,8 +1537,8 @@ final class PlaybackManager: NSObject, ObservableObject {
             return false
         }
 
+        guard synchronizeActiveMetadataRestore(with: suspension) != .seekRejected else { return true }
         metadataEditSuspension = suspension
-        _ = synchronizeActiveMetadataRestore(with: suspension)
         currentTime = deferredTime
         resetProgressResolution(engineProgress: deferredTime)
         restoredPosition = deferredTime
@@ -1590,17 +1581,18 @@ final class PlaybackManager: NSObject, ObservableObject {
         metadataEditSuspension = nil
     }
 
-    @discardableResult
+    private enum RestoreSync { case inactive, applied, seekRejected }
+
     private func synchronizeActiveMetadataRestore(
         with suspension: MetadataEditPlaybackSuspension
-    ) -> Bool {
+    ) -> RestoreSync {
         guard let operation = metadataRestoreOperation,
               operation.suspensionGeneration == suspension.generation,
               var pending = pendingPlaybackRestore,
               pending.entryId == operation.entryId,
               pending.entryId == currentEntryId,
               case .restore(let mode, let position, _) = suspension.restoration else {
-            return false
+            return .inactive
         }
 
         let positionChanged = pending.position != position
@@ -1608,12 +1600,9 @@ final class PlaybackManager: NSObject, ObservableObject {
         pending.shouldResume = mode == .playing
 
         if positionChanged && pending.didApplyPosition {
-            if audioPlayer.seek(to: position) {
-                currentTime = position
-                resetProgressResolution(engineProgress: position)
-            } else {
-                pending.didApplyPosition = false
-            }
+            guard audioPlayer.seek(to: position) else { return .seekRejected }
+            currentTime = position
+            resetProgressResolution(engineProgress: position)
         }
 
         pendingPlaybackRestore = pending
@@ -1629,7 +1618,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                 audioPlayer.pause()
             }
         }
-        return true
+        return .applied
     }
 
     private func togglePendingPlaybackRestoreIntent() -> Bool {
@@ -1699,11 +1688,8 @@ final class PlaybackManager: NSObject, ObservableObject {
         pending.position = clampedTime
 
         if pending.didApplyPosition {
-            if audioPlayer.seek(to: clampedTime) {
-                resetProgressResolution(engineProgress: clampedTime)
-            } else {
-                pending.didApplyPosition = false
-            }
+            guard audioPlayer.seek(to: clampedTime) else { return true }
+            resetProgressResolution(engineProgress: clampedTime)
         }
         pendingPlaybackRestore = pending
         currentTime = clampedTime

@@ -55,7 +55,7 @@ final class PlaylistFileStore {
                     playlist.trackCount = matched.tracks.count
                     playlist.dateModified = modificationDate(for: fileURL) ?? Date()
                     playlist = playlist.withStableFileBackedID(for: fileURL)
-                    if let storedID = Self.persistedID(in: content) {
+                    if let storedID = M3UPlaylistCodec.persistedID(in: content) {
                         persistedIndices.append(playlists.count)
                         playlist.id = storedID
                     }
@@ -117,7 +117,9 @@ final class PlaylistFileStore {
 
             // An M3U comment keeps identity portable across renames and restarts.
             // Preserve all original entries, including currently unresolved ones.
-            let content = Self.content(original, preservingID: playlist.id)
+            let content = M3UPlaylistCodec.persistedID(in: original) == playlist.id ? original :
+                M3UPlaylistCodec.renderEdit(source: original, original: backing.entries,
+                                            ordered: backing.entries.filter { $0.rowID != nil }, id: playlist.id).content
             try content.write(to: backing.fileURL, atomically: true, encoding: .utf8)
             if target.standardizedFileURL != backing.fileURL.standardizedFileURL {
                 try fileManager.moveItem(at: backing.fileURL, to: target)
@@ -178,13 +180,13 @@ final class PlaylistFileStore {
         guard let backing = playlist.fileBacking else { throw PlaylistFileStoreError.missingBackingFile }
         var rowIDs = Set<UUID>()
         let rows = tracks.map { rowIDs.insert($0.id).inserted ? $0 : $0.withRowID(UUID()) }
+        let paths = M3UPlaylistCodec.Paths(musicFolder: backing.musicFolderURL, playlistFileURL: backing.fileURL)
         let ordered = rows.map { track in
-            M3UPlaylistCodec.Entry(path: M3UPlaylistCodec.relativeOrAbsolutePath(
-                for: track.playlistURL, musicFolder: backing.musicFolderURL, playlistFileURL: backing.fileURL
-            ), rowID: track.id)
+            M3UPlaylistCodec.Entry(path: paths.path(for: track.playlistURL), rowID: track.id)
         }
-        let entries = M3UPlaylistCodec.editedEntries(original: backing.entries, ordered: ordered)
-        let content = Self.content(entries.map(\.path).joined(separator: "\r\n"), preservingID: playlist.id)
+        let (entries, content) = M3UPlaylistCodec.renderEdit(
+            source: backing.sourceContent, original: backing.entries, ordered: ordered, id: playlist.id
+        )
         try withSecurityScope(for: backing.musicFolderURL) {
             if backing.sourceContent != nil { _ = try checkedContent(for: backing) }
             try content.write(to: backing.fileURL, atomically: true, encoding: .utf8)
@@ -205,24 +207,6 @@ final class PlaylistFileStore {
             throw PlaylistFileStoreError.fileChanged
         }
         return content
-    }
-
-    private static let identityPrefix = "#RABBIT-ID:"
-
-    private static func persistedID(in content: String) -> UUID? {
-        content.components(separatedBy: .newlines).lazy.compactMap { line -> UUID? in
-            guard line.hasPrefix(identityPrefix) else { return nil }
-            return UUID(uuidString: String(line.dropFirst(identityPrefix.count)).trimmingCharacters(in: .whitespaces))
-        }.first
-    }
-
-    private static func content(_ content: String, preservingID id: UUID) -> String {
-        if persistedID(in: content) == id { return content }
-        let lines = content.components(separatedBy: .newlines).filter { line in
-            !line.isEmpty && !line.hasPrefix(identityPrefix)
-        }
-        return (["#EXTM3U", identityPrefix + id.uuidString] + lines.filter { $0 != "#EXTM3U" })
-            .joined(separator: "\r\n") + "\r\n"
     }
 
     /// Run `body` while holding a security-scoped resource reference on `folderURL`.
@@ -248,10 +232,12 @@ final class PlaylistFileStore {
         fileURL: URL,
         databaseManager: DatabaseManager
     ) async -> (tracks: [Track], entries: [M3UPlaylistCodec.Entry]) {
+        let paths = M3UPlaylistCodec.Paths(musicFolder: musicFolder, playlistFileURL: fileURL)
         var candidates: [[String]] = []
+        candidates.reserveCapacity(entries.count)
         for entry in entries {
             if Task.isCancelled { return ([], []) }
-            candidates.append(M3UPlaylistCodec.pathVariations(for: entry, musicFolder: musicFolder, playlistFileURL: fileURL))
+            candidates.append(paths.variations(for: entry))
         }
         let matches = await databaseManager.matchPlaylistPaths(candidates)
         var tracks: [Track] = []

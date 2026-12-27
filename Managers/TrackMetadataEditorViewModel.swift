@@ -77,6 +77,9 @@ final class TrackMetadataEditorViewModel: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var retryPatch: TrackMetadataPatch?
+    // A file write can succeed even if the following database transaction fails.
+    // Keep its new version under the original selection key for an index-only retry.
+    private var awaitingReindex: [TrackMetadataEditTarget: TrackMetadataSnapshot] = [:]
     private var selectedSaveTargets: Set<TrackMetadataEditTarget> = []
     private var playbackRestorationErrorTarget: TrackMetadataEditTarget?
 
@@ -158,7 +161,7 @@ final class TrackMetadataEditorViewModel: ObservableObject {
               snapshot.isWritable else { return }
         let hadPending = pendingArtwork[target] != nil
         pendingArtwork.removeValue(forKey: target)
-        guard !snapshot.embeddedArtwork.isEmpty else { return }
+        guard snapshot.hasEmbeddedArtwork else { return }
         if hadPending {
             artworkRemovalTargets.insert(target)
             return
@@ -296,6 +299,20 @@ final class TrackMetadataEditorViewModel: ObservableObject {
         recomputeValidationError()
     }
 
+    deinit { loadTask?.cancel() }
+
+    func cancelLoading() {
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
+    func artworkPreview(for target: TrackMetadataEditTarget) async -> [Data] {
+        guard !Task.isCancelled, phase == .editing,
+              case .loaded(let snapshot) = await fileService.load(target: target),
+              snapshot.target == target, !Task.isCancelled else { return [] }
+        return snapshot.embeddedArtwork
+    }
+
     func load() {
         guard phase == .loading, loadTask == nil else { return }
 
@@ -311,9 +328,10 @@ final class TrackMetadataEditorViewModel: ObservableObject {
             var unavailable = cueResults
 
             for target in targets {
+                guard !Task.isCancelled, self != nil else { return }
                 switch await fileService.load(target: target) {
                 case .loaded(let snapshot):
-                    loadedSnapshots.append(snapshot)
+                    loadedSnapshots.append(targets.count > 1 ? snapshot.deferringArtwork() : snapshot)
                     if !snapshot.isWritable {
                         unavailable.append(
                             TrackMetadataBatchResult(
@@ -336,7 +354,7 @@ final class TrackMetadataEditorViewModel: ObservableObject {
                 }
             }
 
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             self.loadTask = nil
             self.snapshots = loadedSnapshots
             self.unavailableResults = unavailable
@@ -509,7 +527,8 @@ final class TrackMetadataEditorViewModel: ObservableObject {
                 writeAccess = await playbackManager.beginMetadataWriteAccess(
                     for: track
                 )
-                try await fileService.preflightWrite(target: target)
+                let pending = awaitingReindex[target]
+                try await fileService.preflightWrite(target: pending?.target ?? target)
 
                 if let snapshot = await playbackManager
                     .prepareCurrentTrackForMetadataEdit(track) {
@@ -520,13 +539,21 @@ final class TrackMetadataEditorViewModel: ObservableObject {
                 }
                 try Task.checkCancellation()
 
-                let verified = try await fileService.write(
-                    target: target,
-                    patch: self.patch(patch, for: target)
-                )
+                let verified: TrackMetadataSnapshot
+                if let pending {
+                    verified = pending
+                } else {
+                    let written = try await fileService.write(
+                        target: target,
+                        patch: self.patch(patch, for: target)
+                    )
+                    verified = tracks.count > 1 ? written.deferringArtwork() : written
+                    awaitingReindex[target] = verified
+                }
                 try Task.checkCancellation()
                 let reindexed = try await libraryManager.databaseManager
                     .reindexEditedTrack(target: target, verified: verified)
+                awaitingReindex[target] = nil
                 updatedTrackForWriteAccess = reindexed.track
 
                 for affectedTrack in reindexed.affectedTracks {
@@ -550,7 +577,7 @@ final class TrackMetadataEditorViewModel: ObservableObject {
                     TrackMetadataBatchResult(target: target, outcome: .saved)
                 )
             } catch let error as TrackMetadataFileError
-            where error.isPreflightSkip {
+            where error.isPreflightSkip && awaitingReindex[target] == nil {
                 if let pendingRestoration = outstandingPlaybackRestoration {
                     await restorePlayback(
                         pendingRestoration.snapshot,
@@ -586,12 +613,13 @@ final class TrackMetadataEditorViewModel: ObservableObject {
                     )
                     outstandingPlaybackRestoration = nil
                 }
-                results.append(
-                    TrackMetadataBatchResult(
-                        target: target,
-                        outcome: .failed(Self.localizedSaveFailure(error))
+                let message = awaitingReindex[target] == nil
+                    ? Self.localizedSaveFailure(error)
+                    : String.localizedStringWithFormat(
+                        String(appLocalized: "Tags saved, but the library could not be updated. %1$@"),
+                        error.localizedDescription
                     )
-                )
+                results.append(TrackMetadataBatchResult(target: target, outcome: .failed(message)))
             }
 
             if let writeAccess {

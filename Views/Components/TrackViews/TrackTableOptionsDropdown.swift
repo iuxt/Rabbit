@@ -118,12 +118,13 @@ enum TrackSortField: String, CaseIterable {
 /// Folders and playlists keep these options for users arranging their own files/lists.
 enum TrackSortContext: Equatable {
     case library
+    case search
     case album
     case folder
     case playlist
 
     func allows(_ field: TrackSortField) -> Bool {
-        self != .library || (field != .trackNumber && field != .discNumber)
+        (self != .library && self != .search) || (field != .trackNumber && field != .discNumber)
     }
 
     var sortFields: [TrackSortField] {
@@ -131,6 +132,8 @@ enum TrackSortContext: Equatable {
     }
 
     func normalized(_ order: [KeyPathComparator<Track>]) -> [KeyPathComparator<Track>] {
+        // Empty in search means retain the query's ranked order.
+        if self == .search && order.isEmpty { return [] }
         guard !order.isEmpty, order.allSatisfy({ allows(TrackSortField.detect(from: [$0])) }) else {
             return [TrackSortField.title.getComparator(ascending: true)]
         }
@@ -182,15 +185,21 @@ struct TrackTableOptionsDropdown: View {
     }
 
     private var canChangeSortOrder: Bool {
-        !isCustomSort && sortContext.sortFields.contains(currentSortField)
+        !sortOrder.isEmpty && !isCustomSort && sortContext.sortFields.contains(currentSortField)
     }
 
     var body: some View {
         Menu {
             Section("Sort by") {
+                if sortContext == .search {
+                    Toggle(String(appLocalized: "Relevance"), isOn: Binding(
+                        get: { sortOrder.isEmpty },
+                        set: { _ in sortOrder = [] }
+                    ))
+                }
                 ForEach(sortContext.sortFields, id: \.self) { field in
                     Toggle(field.displayName, isOn: Binding(
-                        get: { currentSortField == field },
+                        get: { !sortOrder.isEmpty && currentSortField == field },
                         set: { _ in setSortField(field) }
                     ))
                 }

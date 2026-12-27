@@ -27,18 +27,20 @@ final class MoveSpy:@unchecked Sendable {
  private let lock=NSLock()
  private var didStart=false
  private var fail=false
+ private var removeFixtures=false
  private var paths:[String]=[]
  var started:Bool {lock.lock();defer{lock.unlock()};return didStart}
  var moved:[String] {lock.lock();defer{lock.unlock()};return paths}
- func reset(failing:Bool) {lock.lock();didStart=false;fail=failing;paths=[];lock.unlock()}
+ func reset(failing:Bool,removeFixtures:Bool=false) {lock.lock();didStart=false;fail=failing;self.removeFixtures=removeFixtures;paths=[];lock.unlock()}
  func move(_ url:URL) throws {
   precondition(!Thread.isMainThread,"File move must run off-main")
-  lock.lock();paths.append(url.lastPathComponent);let shouldFail=fail
+  lock.lock();paths.append(url.lastPathComponent);let shouldFail=fail;let remove=removeFixtures
   if url.pathExtension=="flac" {didStart=true};lock.unlock()
   if url.pathExtension=="flac" {
    precondition(gate.wait(timeout:.now()+5) == .success)
    if shouldFail {throw CocoaError(.fileWriteNoPermission)}
   }
+  if remove {try FileManager.default.removeItem(at:url)}
  }
 }
 @MainActor final class LibraryManager {
@@ -99,6 +101,7 @@ s+=method('Core/TrackTrashManager.swift','    private struct TrashMoveResult').r
 s+='@MainActor\n'+method('Core/TrackTrashManager.swift','    private static func moveTrackCore(')
 s+=method('Core/TrackTrashManager.swift','    private struct TrashFileMoveResult').replace('private struct','struct',1)
 s+=method('Core/TrackTrashManager.swift','    private static func moveTrackFilesToTrash(')
+s+=method('Core/TrackTrashManager.swift','    private static func moveBatchSidecarsToTrash(')
 s+=method('Core/TrackTrashManager.swift','    private static func withLibraryFolderAccess(')
 s+='''
  static func notify(_ type:NotificationType,_ message:String) async {fatalError(message)}
@@ -169,6 +172,7 @@ import Foundation
   precondition(moved.audioMoved && moved.libraryRemoved)
   precondition(app.playbackManager.currentTrack==nil && app.playlistManager.currentQueue.map(\.trackId)==[2])
   let batch=AppCoordinator()
+  spy.reset(failing:false,removeFixtures:true)
   AppCoordinator.shared=batch
   try Data().write(to:other.url)
   let missing=Track(trackId:3,url:root.appendingPathComponent("Missing.flac"))
@@ -176,6 +180,8 @@ import Foundation
   spy.gate.signal()
   await TrackTrashManager.moveTracksToTrash([track,missing,other])
   precondition(batch.libraryManager.removals==0 && batch.libraryManager.batches==[[track,other]])
+  precondition(spy.moved.prefix(2)==["Song.flac","Other.flac"])
+  precondition(spy.moved.count==4 && Set(spy.moved.dropFirst(2))==["Song.lrc","cover.jpg"])
   print("Trash: background IO, responsive main actor, success ordering and superseded failure restoration passed")
  }
 }

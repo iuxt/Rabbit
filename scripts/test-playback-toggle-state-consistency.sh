@@ -9,49 +9,41 @@ source = Path("Managers/PlaybackManager.swift").read_text()
 if "@Published private(set) var wantsPlaybackActive" not in source:
     raise SystemExit("PlaybackManager must track whether the latest transport intent wants active playback.")
 
-toggle_start = source.index("func togglePlayPause()")
-toggle_end = source.index("func stop()", toggle_start)
-toggle_body = source[toggle_start:toggle_end]
+def method(name):
+    start = source.index(f"func {name}()")
+    return source[start:source.index("\n    }", start)]
 
-resume_index = toggle_body.index("audioPlayer.resume()")
-resume_branch_start = toggle_body.rindex("} else", 0, resume_index)
-resume_tail = toggle_body[resume_branch_start:toggle_body.index("}", resume_index)]
-pause_index = toggle_body.index("audioPlayer.pause()")
-pause_branch_start = toggle_body.rindex("if isPlaying", 0, pause_index)
-pause_tail = toggle_body[pause_branch_start:toggle_body.index("} else", pause_index)]
+def require_order(body, *steps):
+    cursor = 0
+    for step in steps:
+        position = body.find(step, cursor)
+        if position < 0:
+            raise SystemExit(f"{body.splitlines()[0]} missing or out of order: {step}")
+        cursor = position + len(step)
 
-if "syncPlaybackStateWithEngine()" in pause_tail:
+# Throttle toggles before routing either command. The same helpers are also
+# used by explicit commands, which must not be subject to toggle throttling.
+require_order(
+    method("togglePlayPause"),
+    "guard shouldAcceptPlayPauseToggle() else",
+    "if shouldPause {", "pauseLoadedTrack()", "} else", "playLoadedTrack()",
+)
+
+pause_body = method("pauseLoadedTrack")
+require_order(pause_body, "wantsPlaybackActive = false", "audioPlayer.pause()", "setPlaybackActive(false)")
+if "syncPlaybackStateWithEngine()" in pause_body:
     raise SystemExit(
         "togglePlayPause must not immediately re-read engine state after pause(); "
         "async backends can still report .playing and overwrite the paused UI."
     )
 
-if "setPlaybackActive(false)" not in pause_tail:
-    raise SystemExit("togglePlayPause must immediately mark the app playback state paused after a pause command.")
-
-if "wantsPlaybackActive = false" not in pause_tail:
-    raise SystemExit("togglePlayPause must record a pause intent before stale playing callbacks can arrive.")
-
-if "isPlaying = true" in resume_tail:
+play_body = method("playLoadedTrack")
+require_order(play_body, "} else", "wantsPlaybackActive = true", "audioPlayer.resume()", "syncPlaybackStateWithEngine()")
+if "isPlaying = true" in play_body:
     raise SystemExit(
         "togglePlayPause must not optimistically mark playback as playing after resume(); "
         "the engine can reject a resume while not actually paused/loaded, leaving the play button stale."
     )
-
-if "wantsPlaybackActive = true" not in resume_tail:
-    raise SystemExit("togglePlayPause must record a play intent before resume callbacks arrive.")
-
-if "syncPlaybackStateWithEngine()" not in toggle_body:
-    raise SystemExit(
-        "togglePlayPause must reconcile app playback state with the engine after transport commands."
-    )
-
-if "guard shouldAcceptPlayPauseToggle() else" not in toggle_body:
-    raise SystemExit("togglePlayPause must throttle rapid repeated transport commands.")
-
-throttle_index = toggle_body.index("shouldAcceptPlayPauseToggle()")
-if throttle_index > pause_index:
-    raise SystemExit("togglePlayPause must throttle before issuing pause/resume commands.")
 
 active_start = source.index("private func setPlaybackActive")
 active_end = source.index("private func syncPlaybackStateWithEngine", active_start)

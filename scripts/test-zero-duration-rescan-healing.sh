@@ -23,7 +23,7 @@ require_pattern() {
 # The healing gate must run before the mtime-based skip so a zero-duration
 # record is re-parsed even when the file has not been modified.
 require_pattern "$PROCESSING" \
-    'hardRefresh \|\| HelperUtils\.needsMetadataHealing\(existingFullTrack\.duration\)[\s\S]*?if let cached = modificationDates\[fileURL\]' \
+    'hardRefresh \|\| HelperUtils\.needsMetadataHealing\(existing\.duration\)[\s\S]*?if !forceRead,[\s\S]*?fileVersion\?\.modified' \
     'processFile must force a metadata re-parse for zero-duration records before the mtime skip.'
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rabbit-duration-healing.XXXXXX")"

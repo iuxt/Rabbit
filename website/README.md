@@ -31,8 +31,8 @@ hugo --source website --gc --minify --panicOnWarning
 ## GitHub Pages
 
 1. 仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
-2. 将变更推送到 `main`。`.github/workflows/website.yml` 会构建并部署官网，也支持从 Actions 页面手动触发。
-3. 工作流响应官网、项目版本、共享图片或部署配置的变化。
+2. 将包含根目录 `VERSION` 变更的提交推送到 `main`，`.github/workflows/website.yml` 会构建并部署官网。
+3. 仅修改官网、共享图片或部署配置时，变更会随下一次版本更新发布。
 
 工作流从 Pages 获取实际 `baseURL`，所有本地资源和首页锚点支持项目子路径。改用自定义域名时，在 Pages 设置域名并同步修改 `hugo.toml` 的默认地址。
 

@@ -275,6 +275,13 @@ struct ColumnPreferencesTest: View {
             albumTable.sortContext = .library
             coordinator.update(albumTable)
             precondition(trackColumn.sortDescriptorPrototype == nil && discColumn.sortDescriptorPrototype == nil)
+            var ranked = albumTable
+            ranked.sortContext = .search
+            ranked.sortOrder = []
+            coordinator.update(ranked)
+            precondition(table.sortDescriptors.isEmpty, "FTS relevance has no selected column")
+            table.sortDescriptors = [NSSortDescriptor(key: "title", ascending: false)]
+            precondition(!coordinator.parent.sortOrder.isEmpty && !TrackSortField.isAscending(from: coordinator.parent.sortOrder))
             let reordered = NativeTrackTable(
                 tracks: tracks.reversed(), selection: .constant([3997]), sortOrder: .constant(albumTable.sortOrder),
                 customization: .constant(albumTable.customization), columnLayout: .constant(albumTable.columnLayout),

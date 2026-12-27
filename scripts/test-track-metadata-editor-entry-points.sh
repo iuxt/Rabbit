@@ -129,6 +129,7 @@ required_zh = {
     "The file “%1$@” is not writable.": "文件“%1$@”不可写。",
     "Could not read tags: %1$@": "无法读取标签：%1$@",
     "Could not save tags: %1$@": "无法保存标签：%1$@",
+    "Tags saved, but the library could not be updated. %1$@": "已保存标签，但未能更新资料库。%1$@",
     "Saved tags could not be verified: %1$@": "无法验证已保存的标签：%1$@",
     "Playback could not be restored because track data is missing.": "由于歌曲数据缺失，无法恢复播放。",
     "Playback resumed, but its saved position could not be restored.": "播放已恢复，但无法恢复到保存前的位置。",
@@ -242,8 +243,14 @@ if not re.search(
     re.S,
 ):
     raise SystemExit("Unexpected save failures must receive a localized user-facing wrapper.")
-if "outcome: .failed(Self.localizedSaveFailure(error))" not in view_model:
-    raise SystemExit("The save loop must use its localized unexpected-error wrapper.")
+if not re.search(
+    r"let message = awaitingReindex\[target\] == nil\s+"
+    r"\? Self\.localizedSaveFailure\(error\)\s+: String\.localizedStringWithFormat\("
+    r'.*?String\(appLocalized: "Tags saved, but the library could not be updated\. %1\$@"\)'
+    r".*?outcome: \.failed\(message\)",
+    view_model, re.S,
+):
+    raise SystemExit("Distinguish localized write failures from failures after tags were saved.")
 PY
 
 jq -e . "$STRINGS" >/dev/null

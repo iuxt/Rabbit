@@ -23,7 +23,7 @@ CHECKOUTS="$DERIVED/SourcePackages/checkouts"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rabbit-embedded-content.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-for format in mp3 flac m4a ogg wav aiff tta; do
+for format in mp3 flac m4a ogg opus wav aiff tta; do
     "$FFMPEG" -hide_banner -loglevel error -f lavfi \
         -i 'sine=frequency=440:sample_rate=44100' -t 0.2 "$TMP_DIR/sample.$format"
 done
@@ -162,8 +162,8 @@ xcrun swiftc -parse-as-library -swift-version 5 \
     -lc++ -lz -Xlinker -rpath -Xlinker "$PRODUCTS" -o "$TMP_DIR/harness"
 
 "$TMP_DIR/harness" "$TMP_DIR/replacement.jpg" "$TMP_DIR/sample.mp3" "$TMP_DIR/sample.flac" \
-    "$TMP_DIR/sample.m4a" "$TMP_DIR/sample.ogg" "$TMP_DIR/sample.wav" "$TMP_DIR/sample.aiff" "$TMP_DIR/sample.tta"
-for format in mp3 flac m4a ogg wav aiff tta; do
+    "$TMP_DIR/sample.m4a" "$TMP_DIR/sample.ogg" "$TMP_DIR/sample.opus" "$TMP_DIR/sample.wav" "$TMP_DIR/sample.aiff" "$TMP_DIR/sample.tta"
+for format in mp3 flac m4a ogg opus wav aiff tta; do
     before="$("$FFMPEG" -v error -i "$TMP_DIR/sample.$format" -map 0:a:0 -f hash -hash sha256 -)"
     for order in art-first lyrics-first; do
         after="$("$FFMPEG" -v error -i "$TMP_DIR/sample.$order.$format" -map 0:a:0 -f hash -hash sha256 -)"

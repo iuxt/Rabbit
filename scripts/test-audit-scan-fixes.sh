@@ -368,7 +368,8 @@ enum TrackTrashManager {
 + '\n' + block(trash_path, '    private struct TrashFileMoveResult').replace('private ', '')
 + '\n    @MainActor\n' + block(trash_path, '    private static func moveTrackCore(').replace('private ', '')
 + '''
- static func moveTrackFilesToTrash(audioURL: URL, folders: [Folder]) -> TrashFileMoveResult {
+ static func moveTrackFilesToTrash(audioURL: URL, folders: [Folder], deferSidecars: Bool) -> TrashFileMoveResult {
+  precondition(!deferSidecars, "Single-file moves must still resolve sidecars immediately")
   precondition(!Thread.isMainThread, "Filesystem work must not run on the UI thread")
   precondition(gate.wait(timeout: .now() + 2) == .success, "Main queue was blocked by file I/O")
   return TrashFileMoveResult(audioMoved: true)

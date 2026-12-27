@@ -36,9 +36,11 @@ enum Logger {
     static func info(_ message: String) {}
     static func error(_ message: String) { fatalError(message) }
 }
-struct Track {
+struct Track: FetchableRecord, TableRecord {
+    static let databaseTableName = "tracks"
+    enum Columns { static let trackId = Column("id") }
     let id = UUID()
-    let trackId: Int64
+    let trackId: Int64?
     init(row: Row) throws { trackId = row["id"] }
 }
 enum ArtistParser {
@@ -55,6 +57,7 @@ struct DatabaseManager {
 ''' + method(db+'DatabaseManager.swift', 'static func makePool(')
     + method(db+'DMSearchQueries.swift', 'static func searchableTrackColumnSQL(')
     + method(db+'DMQueries.swift', 'func canonicalArtistName(')
+    + method(db+'DMQueries.swift', 'func getTracks(byIds')
     + method(db+'DMQueries.swift', 'func matchPlaylistPaths(') + '}\n')
 PY
 cat > "$test_dir/Test.swift" <<'SWIFT'
@@ -126,6 +129,9 @@ func expect(_ test: @autoclosure () throws -> Bool) rethrows {
         let rows = await manager.matchPlaylistPaths(paths)
         precondition(rows.count == 503 && rows[0]?.trackId == 2 && rows[1]?.trackId == 1 && rows[2] == nil)
         precondition(Set(rows.values.map(\.id)).count == rows.count)
+        let savedIDs: [Int64] = [2] + Array(repeating: 999, count: 500) + [1, 2]
+        let restored = manager.getTracks(byIds: savedIDs)
+        precondition(restored.compactMap(\.trackId) == [2, 1], "Keep Discover order across batches and ignore stale IDs")
 
         // A reader must complete while a write is open, without seeing its uncommitted state.
         let ready = DispatchSemaphore(value: 0)

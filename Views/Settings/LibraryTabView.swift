@@ -452,15 +452,15 @@ struct LibraryTabView: View {
         if let coordinator = AppCoordinator.shared {
             coordinator.playbackManager.stop()
             coordinator.playlistManager.clearQueue()
+            coordinator.clearAllSavedState()
+        } else {
+            PlaybackStateStore().clear()
         }
 
         UserDefaults.standard.removeObject(forKey: "SavedMusicFolders")
         UserDefaults.standard.removeObject(forKey: "SavedMusicTracks")
         UserDefaults.standard.removeObject(forKey: "SecurityBookmarks")
         UserDefaults.standard.removeObject(forKey: "LastScanDate")
-
-        UserDefaults.standard.removeObject(forKey: "SavedPlaybackState")
-        UserDefaults.standard.removeObject(forKey: "SavedPlaybackUIState")
 
         if alsoResetPreferences {
             if let bundleID = Bundle.main.bundleIdentifier {

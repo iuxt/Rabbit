@@ -74,10 +74,18 @@ enum TrackTrashManager {
             results.append(result)
         }
 
-        // Only commit files that really moved. Playback and sidecar recovery
-        // remain per-file, while database cleanup and UI reload happen once.
+        // Reconcile sidecars once per directory, after failed audio moves and
+        // unselected siblings are known. Only commit files that really moved.
         let moved = results.filter(\.audioMoved).map(\.track)
         if !moved.isEmpty {
+            let folders = await MainActor.run { coordinator.libraryManager.folders }
+            let audioURLs = moved.map(\.url)
+            let failures = await Task.detached(priority: .utility) {
+                moveBatchSidecarsToTrash(audioURLs: audioURLs, folders: folders)
+            }.value
+            for index in results.indices where results[index].audioMoved {
+                results[index].failedSidecars = failures[results[index].track.url] ?? []
+            }
             do {
                 try await coordinator.libraryManager.removeTracksFromLibrary(moved)
                 for index in results.indices where results[index].audioMoved {
@@ -99,7 +107,7 @@ enum TrackTrashManager {
         let track: Track
         let audioMoved: Bool
         let audioError: Error?
-        let failedSidecars: [URL]
+        var failedSidecars: [URL]
         var libraryRemoved: Bool
         var libraryError: Error?
         let fileMissing: Bool
@@ -119,7 +127,7 @@ enum TrackTrashManager {
         let snapshot = coordinator.playbackManager.prepareCurrentTrackForTrashMove(track)
 
         let files = await Task.detached(priority: .utility) {
-            moveTrackFilesToTrash(audioURL: audioURL, folders: folders)
+            moveTrackFilesToTrash(audioURL: audioURL, folders: folders, deferSidecars: deferLibraryRemoval)
         }.value
         guard files.audioMoved else {
             coordinator.playbackManager.restoreCurrentTrackAfterFailedTrashMove(snapshot)
@@ -174,7 +182,9 @@ enum TrackTrashManager {
 
     /// Runs off the main actor, including bookmark resolution, enumeration, and
     /// the potentially slow cross-volume move into the local Trash fallback.
-    private static func moveTrackFilesToTrash(audioURL: URL, folders: [Folder]) -> TrashFileMoveResult {
+    private static func moveTrackFilesToTrash(
+        audioURL: URL, folders: [Folder], deferSidecars: Bool
+    ) -> TrashFileMoveResult {
         let fileManager = FileManager.default
         let accessURL = libraryFolderAccessURL(containing: audioURL, folders: folders)
         let didStartAccess = withLibraryFolderAccess(accessURL)
@@ -184,7 +194,7 @@ enum TrackTrashManager {
         guard fileManager.fileExists(atPath: audioURL.path) else {
             return TrashFileMoveResult(fileMissing: true)
         }
-        let sidecars = TrackTrashSidecars.sidecarURLs(forAudioURL: audioURL)
+        let sidecars = deferSidecars ? [] : TrackTrashSidecars.sidecarURLs(forAudioURL: audioURL)
         var result = TrashFileMoveResult()
         do {
             try moveItemToTrash(audioURL, fileManager: fileManager)
@@ -203,6 +213,27 @@ enum TrackTrashManager {
             }
         }
         return result
+    }
+
+    private static func moveBatchSidecarsToTrash(audioURLs: [URL], folders: [Folder]) -> [URL: [URL]] {
+        var failures: [URL: [URL]] = [:]
+        let groups = Dictionary(grouping: audioURLs) { $0.deletingLastPathComponent() }
+        for (directory, moved) in groups {
+            let accessURL = libraryFolderAccessURL(containing: directory, folders: folders)
+            let started = withLibraryFolderAccess(accessURL)
+            defer {
+                if started { accessURL?.stopAccessingSecurityScopedResource() }
+            }
+            for (owner, sidecar) in TrackTrashSidecars.sidecars(in: directory, for: moved) {
+                do {
+                    try moveItemToTrash(sidecar, fileManager: .default)
+                } catch {
+                    failures[owner, default: []].append(sidecar)
+                    Logger.warning("Failed to move sidecar to Trash: \(sidecar.path), error: \(error)")
+                }
+            }
+        }
+        return failures
     }
 
     private static func sortTracksForBatchTrash(

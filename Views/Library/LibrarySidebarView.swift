@@ -12,6 +12,7 @@ struct LibrarySidebarView: View {
     @State private var pendingScrollID: UUID?
     @State private var sortAscending = true
     @State private var sortCache: SortCache?
+    @State private var groupingTask: Task<Void, Never>?
 
     private struct SortCache {
         let input: [LibraryFilterItem]
@@ -60,6 +61,7 @@ struct LibrarySidebarView: View {
                initializeSelection()
             }
         }
+        .onDisappear { groupingTask?.cancel() }
         .onChange(of: searchText) {
             updateFilteredItems()
         }
@@ -137,6 +139,7 @@ struct LibrarySidebarView: View {
     private func applyPendingFilter() {
         guard let request = pendingFilter, request.filterType == selectedFilterType else { return }
         pendingFilter = nil
+        groupingTask?.cancel()
         // Match the displayed rows because the sort cache can reuse different UUIDs.
         let rows = sortItemsWithUnknownLast(libraryManager.getLibraryFilterItems(for: request.filterType))
         guard let row = rows.first(where: request.matches) else {
@@ -169,11 +172,6 @@ struct LibrarySidebarView: View {
                 // Not in search mode, select the first available item
                 selectedFilterItem = filteredItems.first
             }
-        } else if let current = selectedFilterItem, !current.isAllItem,
-                  let matching = filteredItems.first(where: { $0.name == current.name && $0.albumId == current.albumId }) {
-            // Re-anchor to the current filteredItems instance so selection IDs align after the
-            // sidebar was destroyed and recreated (e.g., after switching tabs).
-            selectedFilterItem = matching
         }
 
         // Always sync the sidebar selection with the filter selection
@@ -220,25 +218,47 @@ struct LibrarySidebarView: View {
     }
 
     private func updateFilteredItems() {
-        // Get items based on whether we're in search mode or not
-        var items: [LibraryFilterItem]
-
-        if !libraryManager.globalSearchText.isEmpty {
-            items = selectedFilterType.getFilterItems(from: libraryManager.searchResults)
-        } else {
-            items = libraryManager.getLibraryFilterItems(for: selectedFilterType)
-        }
-
-        // Apply local sidebar search filter if present
-        if !searchText.isEmpty {
-            let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            items = items.filter { item in
-                item.name.localizedCaseInsensitiveContains(trimmedSearch)
+        groupingTask?.cancel()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let type = selectedFilterType
+        let tracks = libraryManager.searchResults
+        let searching = !libraryManager.globalSearchText.isEmpty
+        if searching && tracks.count > 256 {
+            if filteredItems.first?.filterType != type { filteredItems = [] }
+            let ascending = sortAscending
+            groupingTask = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                let worker = Task.detached(priority: .userInitiated) {
+                    let groups = type.getFilterItems(from: tracks)
+                    guard !Task.isCancelled else { return [LibraryFilterItem]() }
+                    let rows = query.isEmpty ? groups : groups.filter { $0.name.localizedCaseInsensitiveContains(query) }
+                    return Self.sortedRows(rows, type: type, ascending: ascending)
+                }
+                let rows = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled else { return }
+                publishFilteredItems(rows)
             }
+            return
         }
 
-        // Apply custom sorting
-        filteredItems = sortItemsWithUnknownLast(items)
+        let items = searching ? type.getFilterItems(from: tracks) : libraryManager.getLibraryFilterItems(for: type)
+        publishFilteredItems(sortItemsWithUnknownLast(query.isEmpty ? items : items.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+        }))
+    }
+
+    private func publishFilteredItems(_ rows: [LibraryFilterItem]) {
+        filteredItems = rows
+        // Regrouping creates new row IDs even when the selected release is unchanged.
+        guard let current = selectedFilterItem, !current.isAllItem,
+              current.filterType == selectedFilterType,
+              let match = rows.first(where: { $0.name == current.name && $0.albumId == current.albumId }) else { return }
+        selectedFilterItem = match
+        selectedSidebarItem = LibrarySidebarItem(filterItem: match)
     }
 
     // MARK: - Custom Sorting
@@ -251,11 +271,24 @@ struct LibrarySidebarView: View {
             return cache.output
         }
 
+        let result = Self.sortedRows(items, type: selectedFilterType, ascending: sortAscending)
+        sortCache = SortCache(
+            input: items,
+            sortAscending: sortAscending,
+            filterType: selectedFilterType,
+            output: result
+        )
+        return result
+    }
+
+    nonisolated private static func sortedRows(
+        _ items: [LibraryFilterItem], type: LibraryFilterType, ascending: Bool
+    ) -> [LibraryFilterItem] {
         var unknownItems: [LibraryFilterItem] = []
         var regularItems: [LibraryFilterItem] = []
 
         for item in items {
-            if isUnknownItem(item) {
+            if item.name == type.unknownPlaceholder {
                 unknownItems.append(item)
             } else {
                 regularItems.append(item)
@@ -268,23 +301,12 @@ struct LibrarySidebarView: View {
             if comparison == .orderedSame, item1.filterType == .albums {
                 return (item1.albumId ?? 0) < (item2.albumId ?? 0)
             }
-            return sortAscending ?
+            return ascending ?
                 comparison == .orderedAscending :
                 comparison == .orderedDescending
         }
 
-        let result = regularItems + unknownItems
-        sortCache = SortCache(
-            input: items,
-            sortAscending: sortAscending,
-            filterType: selectedFilterType,
-            output: result
-        )
-        return result
-    }
-
-    private func isUnknownItem(_ item: LibraryFilterItem) -> Bool {
-        item.name == selectedFilterType.unknownPlaceholder
+        return regularItems + unknownItems
     }
 
     private func createContextMenuItems(for item: LibrarySidebarItem) -> [ContextMenuItem] {

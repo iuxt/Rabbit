@@ -16,7 +16,11 @@ typedef enum PTID3ContainerKind {
     PTID3ContainerKindTrueAudio = 4,
     PTID3ContainerKindUnsafeID3Carrier = 5,
     PTID3ContainerKindNativeMetadata = 6,
-    PTID3ContainerKindFLAC = 7
+    PTID3ContainerKindFLAC = 7,
+    PTID3ContainerKindVorbis = 8,
+    PTID3ContainerKindOggFLAC = 9,
+    PTID3ContainerKindOpus = 10,
+    PTID3ContainerKindSpeex = 11
 } PTID3ContainerKind;
 
 typedef enum PTID3MetadataField {

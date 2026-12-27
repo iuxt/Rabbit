@@ -52,7 +52,7 @@ enum DatabaseError:Error {case invalidTrackId;case scanFailed(String)}
 }
 class ScanLookupCache {var affectedAlbumIDs = Set<Int64>(); var genres: [String: Genre] = [:]}
 struct TrackArtist:Codable,FetchableRecord,PersistableRecord {static let databaseTableName="track_artists";var track_id:Int64;enum Columns {static let trackId=Column("track_id")}}
-'''+genreModels+meta+method('Managers/Database/DMFolders.swift','actor ScanState {')+method('Managers/Database/DatabaseManager.swift','enum TrackProcessResult {')+'''
+'''+genreModels+meta+method('Managers/Database/DMFolders.swift','struct ScannedFileVersion {')+method('Managers/Database/DMFolders.swift','actor ScanState {')+method('Managers/Database/DatabaseManager.swift','enum TrackProcessResult {')+'''
 enum MetadataEngine {
  static var result:TrackMetadata!
  static var reads=0
@@ -154,6 +154,28 @@ import GRDB
   let (_,newFailure)=await db.processFile(url,folderId:1)
   guard case .failed=newFailure else {preconditionFailure("Unreadable new file must not be imported")}
   print("Scan metadata: removed tags, history preservation, failed-read protection and unchanged-file retry passed")
+
+  // Incremental scans must re-read same-timestamp size changes and subsecond edits.
+  let attrs=try url.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
+  let version=ScannedFileVersion(attrs)
+  MetadataEngine.result=fresh
+  for (size, age, duration, shouldRead) in [
+   (Int64(0),0.0,180.0,false),(1,0.0,180.0,true),(0,0.5,180.0,true),(0,0.0,0.0,true)
+  ] {
+   var previous=old
+   previous.fileSize=size
+   previous.duration=duration
+   previous.dateModified=attrs.contentModificationDate!.addingTimeInterval(-age)
+   MetadataEngine.reads=0
+   let (_,result)=await db.processFile(url,folderId:1,existingFullTracksByPath:[url.standardizedFileURL.path:previous],fileVersion:version)
+   precondition(MetadataEngine.reads == (shouldRead ? 1 : 0))
+   switch result {
+   case .skipped: precondition(!shouldRead)
+   case .update(let track,_): precondition(shouldRead && track.fileSize==0 && track.dateModified==attrs.contentModificationDate)
+   default: preconditionFailure("Unexpected incremental scan result")
+   }
+  }
+  print("Incremental file size, subsecond edits and hydration checks passed")
 
   // Fail after both the track and its artist link have changed. A subsequent
   // success must recreate the genre rolled back with the failed insert.

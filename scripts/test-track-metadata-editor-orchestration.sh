@@ -159,9 +159,14 @@ enum Logger {
 @MainActor
 final class EventRecorder {
     private(set) var events: [String] = []
+    var onFirstRead: (() -> Void)?
 
     func append(_ event: String) {
         events.append(event)
+        if event.hasPrefix("load:"), let action = onFirstRead {
+            onFirstRead = nil
+            action()
+        }
     }
 
     func reset() {
@@ -377,6 +382,7 @@ actor ScriptedFileService: TrackMetadataFileServicing {
     private var cancellingWriteIDs: Set<Int64>
     private var receivedTitlePatches: [Int64: [MetadataPatchValue<String>]] = [:]
     private var receivedPatches: [Int64: [TrackMetadataPatch]] = [:]
+    private(set) var preflightTargets: [TrackMetadataEditTarget] = []
 
     init(
         recorder: EventRecorder,
@@ -400,8 +406,13 @@ actor ScriptedFileService: TrackMetadataFileServicing {
         return loads[id]!
     }
 
+    func setPreflightError(_ error: TrackMetadataFileError?, id: Int64) {
+        preflightFailures[id] = error
+    }
+
     func preflightWrite(target: TrackMetadataEditTarget) async throws {
         let id = target.trackID!
+        preflightTargets.append(target)
         await recorder.append("preflight:\(id)")
         if let error = preflightFailures[id] {
             throw error
@@ -459,10 +470,13 @@ func snapshot(
     _ track: Track,
     title: String,
     writable: Bool = true,
-    reason: String? = nil
+    reason: String? = nil,
+    version: Int? = nil
 ) -> TrackMetadataSnapshot {
     TrackMetadataSnapshot(
-        target: .init(trackID: track.trackId, url: track.url),
+        target: .init(trackID: track.trackId, url: track.url, fileVersion: version.map {
+            .init(device: 1, inode: 2, size: 3, modifiedSeconds: $0, modifiedNanos: 0)
+        }),
         tags: tags(title),
         file: .init(
             filename: track.url.lastPathComponent,
@@ -517,6 +531,7 @@ func makeManagers(
 struct Harness {
     @MainActor
     static func main() async {
+        await testCancelledBatchAndLazyArtwork()
         await testEmbeddedEmbeddingStagesAndRetriesPerTarget()
         await testEmbeddedImportValidation()
         await testEmbeddedRemovalStagesAndRetriesPerTarget()
@@ -528,6 +543,32 @@ struct Harness {
         await testPlaybackRestoreFailureBlocksDismissal()
         await testCancellationRestoresCurrentBeforeStopping()
         print("Track metadata editor orchestration checks passed")
+    }
+
+    @MainActor
+    private static func testCancelledBatchAndLazyArtwork() async {
+        let recorder = EventRecorder()
+        let tracks = (1...8).map { Track(id: Int64($0), name: "album-\($0)") }
+        let loads = Dictionary(uniqueKeysWithValues: tracks.map { track in
+            var value = snapshot(track, title: track.title)
+            value.embeddedArtwork = [Data(repeating: UInt8(track.trackId!), count: 128 * 1024)]
+            return (track.trackId!, TrackMetadataLoadResult.loaded(value))
+        })
+        let service = ScriptedFileService(recorder: recorder, loads: loads)
+        let editor = TrackMetadataEditorViewModel(tracks: tracks, fileService: service)
+        recorder.onFirstRead = {
+            editor.cancelLoading()
+            editor.load()
+        }
+        editor.load()
+        await waitUntil("replacement load") { editor.phase == .editing }
+        expect(recorder.events.count == tracks.count + 1, "Cancelled scans must stop after the active read")
+        expect(editor.snapshots.count == tracks.count &&
+               editor.snapshots.allSatisfy { $0.hasEmbeddedArtwork && $0.embeddedArtwork.isEmpty },
+               "Batch loading must not retain each file's original artwork")
+        let preview = await editor.artworkPreview(for: editor.snapshots[1].target)
+        expect(preview == [Data(repeating: 2, count: 128 * 1024)], "The selected file must load its own preview")
+        expect(recorder.events.count == tracks.count + 2, "Loading a preview must only reread the selected file")
     }
 
     @MainActor
@@ -944,11 +985,11 @@ struct Harness {
             recorder: recorder,
             loads: [
                 60: .loaded(snapshot(other, title: "Other")),
-                50: .loaded(snapshot(current, title: "Current"))
+                50: .loaded(snapshot(current, title: "Current", version: 1))
             ],
             writes: [
                 60: snapshot(other, title: "Shared"),
-                50: snapshot(current, title: "Shared")
+                50: snapshot(current, title: "Shared", version: 2)
             ]
         )
         let (library, playlist, playback, database) = makeManagers(
@@ -983,6 +1024,24 @@ struct Harness {
                 playback.activeWriteAccessGeneration == nil,
             "reindex failure cleanup must consume its suspension exactly once"
         )
+        guard case .failed(let message) = viewModel.saveResults.first?.outcome else {
+            fatalError("Index failure must be visible")
+        }
+        expect(message.contains("Tags saved"), "Users must be told the file changed despite the database failure")
+        database.failingIDs = []
+        await service.setPreflightError(.fileMissing("temporary disconnection"), id: 50)
+        viewModel.retryFailed(libraryManager: library, playlistManager: playlist, playbackManager: playback)
+        await waitUntil("index retry while offline") { viewModel.phase == .results }
+        expect(viewModel.hasFailuresToRetry, "Temporary file loss must not turn an index failure into a skip")
+        await service.setPreflightError(nil, id: 50)
+        database.results[50] = .init(track: current, fullTrack: .init(trackId: 50))
+        recorder.reset()
+        viewModel.retryFailed(libraryManager: library, playlistManager: playlist, playbackManager: playback)
+        await waitUntil("retry index only") { viewModel.allSelectedItemsSaved }
+        let preflight = await service.preflightTargets.last
+        expect(preflight?.fileVersion?.modifiedSeconds == 2, "Retry must check the post-save file version")
+        expect(recorder.events.contains("reindex:50") && !recorder.events.contains(where: { $0.hasPrefix("write:") }),
+               "An index-only retry must not write to either audio file again")
     }
 
     @MainActor

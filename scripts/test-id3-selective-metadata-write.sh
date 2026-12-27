@@ -75,6 +75,15 @@ trap 'rm -rf "$TMP_DIR"' EXIT
     -i 'anullsrc=r=44100:cl=stereo' -t 0.2 -codec:a flac \
     "$TMP_DIR/not-an-mp3.flac"
 
+"$FFMPEG" -hide_banner -loglevel error -f lavfi \
+    -i 'anullsrc=r=48000:cl=stereo' -t 0.2 -codec:a libopus \
+    "$TMP_DIR/sample.opus"
+"$FFMPEG" -hide_banner -loglevel error -f lavfi \
+    -i 'anullsrc=r=44100:cl=stereo' -t 0.2 -codec:a flac -f ogg \
+    "$TMP_DIR/sample.oga"
+"$FFMPEG" -hide_banner -loglevel error -f lavfi \
+    -i 'color=c=blue:s=16x16' -frames:v 1 "$TMP_DIR/cover.png"
+
 cp "$TMP_DIR/sample.mp3" "$TMP_DIR/misnamed-mpeg.flac"
 cp "$TMP_DIR/not-an-mp3.flac" "$TMP_DIR/renamed-flac.mp3"
 printf 'ajkg\002shorten-signature-fixture' >"$TMP_DIR/shorten-signature.shn"
@@ -105,11 +114,16 @@ cat >"$HARNESS" <<'HARNESS_EOF'
 #include <taglib/wavfile.h>
 
 #include <taglib/flacfile.h>
+#include <taglib/flacpicture.h>
+#include <taglib/oggflacfile.h>
+#include <taglib/opusfile.h>
 #include <taglib/xiphcomment.h>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -425,9 +439,50 @@ struct TrueAudioAdapter {
     static bool save(File &file) { return file.save(); }
 };
 
+static std::string readFile(const char *path)
+{
+    std::ifstream input(path, std::ios::binary);
+    require(input.good(), "Cannot read test fixture");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+static void exerciseFLACSizeLimit(const char *path, const char *imagePath, bool ogg)
+{
+    auto image = readFile(imagePath);
+    auto writePicture = [&] {
+        const PTID3MetadataOperation op{
+            PTID3MetadataFieldEmbeddedArtwork, PTID3PatchActionSet, "image/png",
+            reinterpret_cast<const unsigned char *>(image.data()), image.size()
+        };
+        char error[512] = {};
+        return PTID3WriteMetadataAtPath(path, &op, 1, error, sizeof(error));
+    };
+    require(writePicture(), "Small FLAC picture write failed");
+    const auto original = readFile(path);
+    const auto cover = ByteVector(image.data(), static_cast<unsigned int>(image.size()));
+    // Raw bytes fit in 24 bits. Picture headers in FLAC or Base64 encoding
+    // inside an Ogg FLAC comment make the *rendered* block too large.
+    image.resize(ogg ? 12u * 1024 * 1024 : 0xFFFFFFu, '\0');
+    const bool saved = writePicture();
+    const bool unchanged = readFile(path) == original;
+    bool preserved;
+    if(ogg) {
+        TagLib::Ogg::FLAC::File file(path);
+        const auto pictures = file.tag()->pictureList();
+        preserved = pictures.size() == 1 && pictures.front()->data() == cover;
+    } else {
+        TagLib::FLAC::File file(path);
+        const auto pictures = file.pictureList();
+        preserved = pictures.size() == 1 && pictures.front()->data() == cover;
+    }
+    std::cout << (ogg ? "Ogg FLAC" : "FLAC") << " oversized write saved=" << saved
+              << " unchanged=" << unchanged << " cover preserved=" << preserved << '\n';
+    require(!saved && unchanged && preserved, "Oversized FLAC picture must fail without changing the file");
+}
+
 int main(int argc, char **argv)
 {
-    require(argc >= 8, "Expected ID3 fixtures followed by renamed Shorten fixtures");
+    require(argc >= 11, "Expected ID3 fixtures followed by renamed Shorten fixtures");
     exercise<MPEGAdapter>(argv[1], PTID3ContainerKindMPEG);
     exercise<WAVEAdapter>(argv[2], PTID3ContainerKindWAVE);
     exercise<AIFFAdapter>(argv[3], PTID3ContainerKindAIFF);
@@ -458,7 +513,47 @@ int main(int argc, char **argv)
                 fields["GENRE"].back() == "Film" && fields["TRACKNUMBER"].front() == "02/10",
                 "FLAC selective write changed unrelated fields");
     }
-    for(int index = 7; index < argc; ++index) {
+    PTID3MetadataOperation trackNumber{PTID3MetadataFieldTrackNumber, PTID3PatchActionSet, "3", nullptr, 0};
+    require(PTID3WriteMetadataAtPath(argv[6], &trackNumber, 1, error, sizeof(error)), error);
+    {
+        TagLib::FLAC::File file(argv[6]);
+        const auto fields = file.xiphComment()->fieldListMap();
+        require(fields["TRACKNUMBER"].front() == "3" && fields["TRACKTOTAL"].front() == "10",
+                "Changing only the FLAC track number must preserve the original total");
+    }
+    require(PTID3ProbeContainerAtPath(argv[7]) == PTID3ContainerKindOpus, "Opus must use a selective writer");
+    {
+        TagLib::Ogg::Opus::File file(argv[7]);
+        auto *tag = file.tag();
+        tag->addField("ARTIST", "Alice");
+        tag->addField("ARTIST", "Bob", false);
+        tag->addField("GENRE", "Classical");
+        tag->addField("GENRE", "Film", false);
+        tag->addField("TRACKNUMBER", "02/10");
+        tag->addField("DISCNUMBER", "01/02");
+        require(file.save(), "Opus seed failed");
+    }
+    require(PTID3WriteMetadataAtPath(argv[7], &edit, 1, error, sizeof(error)), error);
+    {
+        TagLib::Ogg::Opus::File file(argv[7]);
+        const auto fields = file.tag()->fieldListMap();
+        require(fields["TITLE"].front() == "New" && fields["ARTIST"].size() == 2 &&
+                fields["ARTIST"].back() == "Bob" && fields["GENRE"].size() == 2 &&
+                fields["GENRE"].back() == "Film" && fields["TRACKNUMBER"].front() == "02/10",
+                "Opus title edit changed unrelated tags");
+    }
+    PTID3MetadataOperation discTotal{PTID3MetadataFieldDiscTotal, PTID3PatchActionSet, "5", nullptr, 0};
+    require(PTID3WriteMetadataAtPath(argv[7], &discTotal, 1, error, sizeof(error)), error);
+    {
+        TagLib::Ogg::Opus::File file(argv[7]);
+        const auto fields = file.tag()->fieldListMap();
+        require(fields["DISCNUMBER"].front() == "01" && fields["DISCTOTAL"].front() == "5",
+                "Editing total only should preserve the disc number and not leave stale totals");
+    }
+    require(PTID3ProbeContainerAtPath(argv[8]) == PTID3ContainerKindOggFLAC, "Expected Ogg FLAC");
+    exerciseFLACSizeLimit(argv[6], argv[9], false);
+    exerciseFLACSizeLimit(argv[8], argv[9], true);
+    for(int index = 10; index < argc; ++index) {
         require(
             PTID3ProbeContainerAtPath(argv[index]) == PTID3ContainerKindNone,
             std::string("Shorten-signature content was accepted for allowlisted path ") +
@@ -482,4 +577,7 @@ xcrun clang++ -std=c++17 -fobjc-arc \
     "$TMP_DIR/sample.tta" \
     "$TMP_DIR/misnamed-mpeg.flac" \
     "$TMP_DIR/renamed-flac.mp3" \
+    "$TMP_DIR/sample.opus" \
+    "$TMP_DIR/sample.oga" \
+    "$TMP_DIR/cover.png" \
     "${SHORTEN_PATHS[@]}"

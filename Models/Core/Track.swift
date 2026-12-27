@@ -142,7 +142,7 @@ struct Track: Identifiable, Equatable, Hashable, FetchableRecord, PersistableRec
         // Extract path and create URL
         let path: String = row[Columns.path]
         cueSegment = CueTrackSegment.decode(row[Columns.cueSegment])
-        self.url = cueSegment?.sourceURL ?? URL(fileURLWithPath: path)
+        self.url = cueSegment?.sourceURL ?? URL(fileURLWithPath: path, isDirectory: false)
         self.format = row[Columns.format]
         
         // Core properties

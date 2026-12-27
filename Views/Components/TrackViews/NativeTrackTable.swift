@@ -201,7 +201,8 @@ struct NativeTrackTable: NSViewRepresentable {
             }
             let field = TrackSortField.detect(from: parent.sortOrder)
             let descriptor = NSSortDescriptor(key: field.rawValue, ascending: TrackSortField.isAscending(from: parent.sortOrder))
-            if table.sortDescriptors != [descriptor] { table.sortDescriptors = [descriptor] }
+            let descriptors = parent.sortOrder.isEmpty ? [] : [descriptor]
+            if table.sortDescriptors != descriptors { table.sortDescriptors = descriptors }
             if table.rowHeight != parent.rowSize.rowHeight { table.rowHeight = parent.rowSize.rowHeight }
             if changedTracks { table.reloadData() }
             let changedSelection = syncSelection(in: table)

@@ -78,6 +78,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let coordinator = AppCoordinator.shared {
             // Save playback state before terminating
             coordinator.savePlaybackState()
+            coordinator.flushPlaybackState()
 
             // Stop the playback
             coordinator.playbackManager.stopGracefully()

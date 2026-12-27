@@ -91,6 +91,21 @@ precondition(TrackTrashSidecars.sidecarURLs(forAudioURL: alternate).isEmpty)
 try FileManager.default.removeItem(at: caseVariant)
 precondition(!TrackTrashSidecars.sidecarURLs(forAudioURL: alternate).contains { $0.lastPathComponent == "cover.jpg" })
 
+// Reconcile a batch against the final directory state. A failed move or a new
+// encoding with the same stem must keep its lyrics and the shared artwork.
+let batch = root.appendingPathComponent("Batch", isDirectory: true)
+try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
+let a = batch.appendingPathComponent("A.flac")
+let b = batch.appendingPathComponent("B.mp3")
+let survivor = batch.appendingPathComponent("a.mp3")
+touch(survivor)
+for name in ["A.lrc","B.ttml","Other.lrc","cover.jpg","random.jpg"] { touch(batch.appendingPathComponent(name)) }
+let partial = TrackTrashSidecars.sidecars(in: batch, for: [a,b])
+precondition(partial.count == 1 && partial[0].owner == b && partial[0].url.lastPathComponent == "B.ttml")
+try FileManager.default.removeItem(at: survivor)
+let all = TrackTrashSidecars.sidecars(in: batch, for: [a, survivor, b])
+precondition(all.count == 3 && Set(all.map { $0.url.lastPathComponent }) == ["A.lrc","B.ttml","cover.jpg"])
+
 let fallbackOne = TrackTrashFallback.fallbackURL(for: lonely, trashDirectory: trashRoot)
 guard fallbackOne.path.hasSuffix("Trash/Rabbit/Lonely.flac") else {
     fputs("Unexpected fallback path: \(fallbackOne.path)\n", stderr)

@@ -17,6 +17,7 @@ struct TrackMetadataEditorSheet: View {
     @State private var showingOnlineTagLookup = false
     @State private var didStartOnlineArtworkDownload = false
     @State private var embeddedTarget: TrackMetadataEditTarget?
+    @State private var artworkPreview: (target: TrackMetadataEditTarget, images: [Data])?
     @State private var selectedTab: EditorTab = .details
     @State private var showingEmbeddedImporter = false
     @State private var embeddedImportTarget: TrackMetadataEditTarget?
@@ -74,6 +75,7 @@ struct TrackMetadataEditorSheet: View {
         .task {
             model.load()
         }
+        .onDisappear { model.cancelLoading() }
         .onChange(of: model.allSelectedItemsSaved) { _, completed in
             finishAfterSuccessfulSave(completed)
         }
@@ -420,9 +422,10 @@ struct TrackMetadataEditorSheet: View {
 
             if let snapshot = embeddedSnapshot {
                 let isArtwork = content == .artwork
-                let artwork = model.pendingArtwork[snapshot.target].map { [$0] } ?? snapshot.embeddedArtwork
+                let preview = artworkPreview?.target == snapshot.target ? artworkPreview?.images : nil
+                let artwork = model.pendingArtwork[snapshot.target].map { [$0] } ?? preview ?? snapshot.embeddedArtwork
                 let lyrics = model.pendingLyrics[snapshot.target] ?? snapshot.embeddedLyrics
-                let isPresent = isArtwork ? !artwork.isEmpty : lyrics != nil
+                let isPresent = isArtwork ? (snapshot.hasEmbeddedArtwork || !artwork.isEmpty) : lyrics != nil
                 let isRemoving = isArtwork ? model.artworkRemovalTargets.contains(snapshot.target)
                     : model.lyricsRemovalTargets.contains(snapshot.target)
                 let isEmbedding = isArtwork ? model.pendingArtwork[snapshot.target] != nil
@@ -447,6 +450,12 @@ struct TrackMetadataEditorSheet: View {
                             symbol: isArtwork ? "photo" : "text.quote",
                             title: isArtwork ? String(appLocalized: "No embedded artwork") : String(appLocalized: "No embedded lyrics")
                         )
+                    } else if isArtwork && artwork.isEmpty {
+                        if preview == nil {
+                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            embeddedPlaceholder(symbol: "photo", title: String(appLocalized: "File information unavailable"))
+                        }
                     } else if isArtwork {
                         ScrollView {
                             LazyVStack(spacing: 18) {
@@ -471,6 +480,13 @@ struct TrackMetadataEditorSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .editorPanel()
+                .task(id: isArtwork ? snapshot.target : nil) {
+                    artworkPreview = nil
+                    guard isArtwork, snapshot.artworkDeferred else { return }
+                    let images = await model.artworkPreview(for: snapshot.target)
+                    guard !Task.isCancelled else { return }
+                    artworkPreview = (snapshot.target, images)
+                }
 
                 Text(verbatim: String(appLocalized: "Embedding replaces the existing embedded content. Changes are written only when you save. External lyrics and artwork files are kept."))
                     .font(.caption)

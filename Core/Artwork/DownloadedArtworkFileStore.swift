@@ -29,8 +29,8 @@ actor DownloadedArtworkFileStore: DownloadedArtworkWriting {
         }
         let manager = FileManager.default
         guard manager.fileExists(atPath: audioURL.path) else { throw CocoaError(.fileNoSuchFile) }
-        let current = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { AlbumArtFormat.isSupported($0.pathExtension) }
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let current = files.filter { AlbumArtFormat.isSupported($0.pathExtension) }
         if ExternalArtworkResolver.artworkURL(forAudioURL: audioURL, candidates: current, albumTitle: album) != nil {
             throw ArtworkDownloadError.existingArtwork
         }
@@ -39,27 +39,38 @@ actor DownloadedArtworkFileStore: DownloadedArtworkWriting {
         let exactAlbum = !album.isEmpty && album != "Unknown Album" &&
             album.folding(options: .caseInsensitive, locale: .current) ==
             matchedAlbum.folding(options: .caseInsensitive, locale: .current)
-        let safeAlbum = !album.isEmpty && album != "." && album != ".." &&
+        let safeAlbum = !album.isEmpty && !album.hasPrefix(".") &&
             album == album.trimmingCharacters(in: .whitespacesAndNewlines) &&
             album.rangeOfCharacter(from: .controlCharacters) == nil &&
             album == FilesystemUtils.sanitizeFilename(album) && album.count <= 200
         let stem = exactAlbum && safeAlbum ? album : audioURL.deletingPathExtension().lastPathComponent
-        let destination = directory.appendingPathComponent(stem).appendingPathExtension("jpg")
-        let temporary = directory.appendingPathComponent(".rabbit-artwork-\(UUID().uuidString).tmp")
-        defer { try? manager.removeItem(at: temporary) }
-        try image.write(to: temporary, options: .withoutOverwriting)
-        try Task.checkCancellation()
-        // Exclusive publication preserves artwork added manually during download.
-        let status = temporary.withUnsafeFileSystemRepresentation { source in
-            destination.withUnsafeFileSystemRepresentation { target in
-                renamex_np(source!, target!, UInt32(RENAME_EXCL))
-            }
+        let shared = directory.appendingPathComponent(stem + ".jpg", isDirectory: false)
+        let destination = isAmbiguous(shared, for: audioURL, among: files)
+            ? try specificDestination(for: audioURL, among: files) : shared
+        return try publish(image, anchorURL: audioURL, destination: destination, overwrite: false)
+    }
+
+    private func specificDestination(for audioURL: URL, among files: [URL]) throws -> URL {
+        let specific = audioURL.appendingPathExtension("jpg")
+        // Even the full filename may be another audio file's stem.
+        guard !isAmbiguous(specific, for: audioURL, among: files) else {
+            throw ArtworkDownloadError.unsafeDestination
         }
-        guard status == 0 else {
-            if errno == EEXIST { throw ArtworkDownloadError.existingArtwork }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        return specific
+    }
+
+    private func isAmbiguous(_ shared: URL, for audioURL: URL, among files: [URL]) -> Bool {
+        if ExternalArtworkResolver.genericArtworkURL(forAudioURL: audioURL, candidates: [shared]) != nil {
+            return true
         }
-        return destination
+        let stem = ExternalArtworkResolver.normalizedStem(shared)
+        return files.contains { file in
+            guard file.lastPathComponent != audioURL.lastPathComponent,
+                  !AlbumArtFormat.isSupported(file.pathExtension),
+                  !["lrc", "srt", "ksc", "ttml"].contains(file.pathExtension.lowercased()) else { return false }
+            return ExternalArtworkResolver.normalizedStem(file) == stem
+                || ExternalArtworkResolver.normalizedToken(file.lastPathComponent) == stem
+        }
     }
 
     /// A stem can also be an album or folder cover, or identify several formats.
@@ -74,14 +85,10 @@ actor DownloadedArtworkFileStore: DownloadedArtworkWriting {
         let specific = audioURL.appendingPathExtension("jpg")
         let ambiguous = ExternalArtworkResolver.albumNamedArtworkURL(
             forAudioURL: audioURL, albumTitle: album, candidates: [shared]) != nil
-            || ExternalArtworkResolver.genericArtworkURL(forAudioURL: audioURL, candidates: [shared]) != nil
-            || files.contains { file in
-                file.lastPathComponent != audioURL.lastPathComponent && !AlbumArtFormat.isSupported(file.pathExtension)
-                    && !["lrc", "srt", "ksc", "ttml"].contains(file.pathExtension.lowercased())
-                    && file.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(stem.lastPathComponent) == .orderedSame
-            }
+            || isAmbiguous(shared, for: audioURL, among: files)
         let useSpecific = ambiguous || FileManager.default.fileExists(atPath: specific.path)
-        return try publish(image, anchorURL: audioURL, destination: useSpecific ? specific : shared, overwrite: overwrite)
+        let destination = useSpecific ? try specificDestination(for: audioURL, among: files) : shared
+        return try publish(image, anchorURL: audioURL, destination: destination, overwrite: overwrite)
     }
 
     func saveCue(_ image: Data, sheetURL: URL, audioURL: URL, album: String, overwrite: Bool, automatic: Bool) async throws -> URL {

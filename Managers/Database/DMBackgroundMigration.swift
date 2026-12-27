@@ -33,7 +33,13 @@ extension DatabaseManager {
         if pending.isEmpty { return false }
 
         // Skip migrations on a fresh/empty database — nothing to migrate
-        let trackCount = (try? await dbQueue.read { db in try Track.fetchCount(db) }) ?? 0
+        let trackCount: Int
+        do {
+            trackCount = try await dbQueue.read { db in try Track.fetchCount(db) }
+        } catch {
+            Logger.error("Cannot check library size before background migration: \(error)")
+            return false
+        }
         if trackCount == 0 {
             for (identifier, _) in pending {
                 completeBackgroundMigration(identifier)
@@ -71,6 +77,9 @@ extension DatabaseManager {
 
     private struct KnownArtistsProgress: Codable {
         let offset: Int
+        // Require a stable cursor. Legacy offsets can shift after deletions,
+        // and older builds could already have cleared the committed prefix.
+        let lastTrackID: Int64
     }
 
     private func loadKnownArtistsAndRebuild(progress: String?) async {
@@ -78,16 +87,17 @@ extension DatabaseManager {
             NotificationManager.shared.startActivity(String(appLocalized: "Updating Artists..."))
         }
 
-        var resumeOffset = 0
+        var checkpoint: KnownArtistsProgress?
         if let progress = progress,
            let data = progress.data(using: .utf8),
-           let state = try? JSONDecoder().decode(KnownArtistsProgress.self, from: data) {
-            resumeOffset = state.offset
-            Logger.info("Resuming known artists migration at offset \(resumeOffset)")
+           let state = try? JSONDecoder().decode(KnownArtistsProgress.self, from: data),
+           state.offset > 0, state.lastTrackID > 0 {
+            checkpoint = state
+            Logger.info("Resuming known artists migration at offset \(state.offset)")
         }
 
         do {
-            try await rebuildArtistAssociations(resumeOffset: resumeOffset)
+            try await rebuildArtistAssociations(checkpoint: checkpoint)
 
             completeBackgroundMigration(Self.knownArtistsMigrationIdentifier)
             await MainActor.run {
@@ -105,7 +115,7 @@ extension DatabaseManager {
     }
 
     /// Rebuild all TrackArtist/AlbumArtist associations using updated parser
-    private func rebuildArtistAssociations(resumeOffset: Int) async throws {
+    private func rebuildArtistAssociations(checkpoint: KnownArtistsProgress?) async throws {
         let totalTracks = try await dbQueue.read { db in
             try FullTrack.filter(FullTrack.Columns.isDuplicate == false).fetchCount(db)
         }
@@ -128,43 +138,54 @@ extension DatabaseManager {
             // Balanced unload even if a batch write below throws, so the retain count can't leak.
             defer { ArtistParser.unloadKnownArtists() }
 
-            // Clear existing associations and reset stats
-            _ = try dbQueue.write { db in
-                try TrackArtist.deleteAll(db)
-                try AlbumArtist.deleteAll(db)
-                try Artist.updateAll(db, Artist.Columns.totalTracks.set(to: 0), Artist.Columns.totalAlbums.set(to: 0))
-                try Album.updateAll(db, Album.Columns.totalTracks.set(to: 0))
+            // The committed prefix already contains the rebuilt relationships.
+            // Clearing it again on resume would permanently drop earlier batches.
+            if checkpoint == nil {
+                _ = try dbQueue.write { db in
+                    try TrackArtist.deleteAll(db)
+                    try AlbumArtist.deleteAll(db)
+                    try Artist.updateAll(db, Artist.Columns.totalTracks.set(to: 0), Artist.Columns.totalAlbums.set(to: 0))
+                    try Album.updateAll(db, Album.Columns.totalTracks.set(to: 0))
+                }
             }
-
-            Logger.info("Cleared existing artist/album associations")
 
             // Rebuild in batches
             let batchSize = 500
-            var offset = resumeOffset
+            var offset = checkpoint?.offset ?? 0
+            var lastTrackID = checkpoint?.lastTrackID
 
-            while offset < totalTracks {
-                let tracks = try dbQueue.read { db in
-                    try FullTrack
+            while true {
+                let progress = try dbQueue.write { db -> KnownArtistsProgress? in
+                    var request = FullTrack
                         .filter(FullTrack.Columns.isDuplicate == false)
                         .order(FullTrack.Columns.trackId)
-                        .limit(batchSize, offset: offset)
-                        .fetchAll(db)
-                }
-
-                if tracks.isEmpty { break }
-
-                _ = try dbQueue.write { db in
+                    if let lastTrackID {
+                        request = request.filter(FullTrack.Columns.trackId > lastTrackID)
+                    }
+                    let tracks = try request.limit(batchSize).fetchAll(db)
+                    guard let lastID = tracks.last?.trackId else { return nil }
+                    // A concurrent scan may have created links since the initial reset.
+                    let ids = tracks.compactMap(\.trackId)
+                    try TrackArtist.filter(ids.contains(TrackArtist.Columns.trackId)).deleteAll(db)
                     for var track in tracks {
                         try self.processTrackArtists(track, in: db)
                         try self.processTrackAlbum(&track, in: db)
                     }
+                    let next = KnownArtistsProgress(offset: offset + tracks.count, lastTrackID: lastID)
+                    let json = String(decoding: try JSONEncoder().encode(next), as: UTF8.self)
+                    try db.execute(
+                        sql: "UPDATE background_migrations SET progress = ? WHERE identifier = ?",
+                        arguments: [json, Self.knownArtistsMigrationIdentifier]
+                    )
+                    return next
                 }
 
-                offset += tracks.count
+                guard let progress else { break }
+                offset = progress.offset
+                lastTrackID = progress.lastTrackID
                 Task { @MainActor in
-                    NotificationManager.shared.updateActivityProgress(current: offset, total: totalTracks)
+                    NotificationManager.shared.updateActivityProgress(current: progress.offset, total: totalTracks)
                 }
-                self.saveProgress(offset: offset)
             }
 
             // Cleanup below updates statistics after pruning.
@@ -180,13 +201,6 @@ extension DatabaseManager {
     }
 
     // MARK: - v9 Helpers
-
-    private func saveProgress(offset: Int) {
-        if let data = try? JSONEncoder().encode(KnownArtistsProgress(offset: offset)),
-           let json = String(data: data, encoding: .utf8) {
-            updateMigrationProgress(Self.knownArtistsMigrationIdentifier, progress: json)
-        }
-    }
 
     private func snapshotPinnedItems(idColumn: Column) -> [(id: Int64, name: String)] {
         (try? dbQueue.read { db in

@@ -24,12 +24,18 @@ final class Counter: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
     func increment() { lock.lock(); count += 1; lock.unlock() }
+    var now: Date { Date(timeIntervalSinceReferenceDate: TimeInterval(value)) }
 }
 final class CountingFileManager: FileManager, @unchecked Sendable {
     let listings = Counter()
+    let additionalImages: [URL]
+    init(additionalImages: [URL] = []) {
+        self.additionalImages = additionalImages
+        super.init()
+    }
     override func contentsOfDirectory(at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions = []) throws -> [URL] {
         listings.increment()
-        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask) + additionalImages
     }
 }
 enum MetadataEngine {
@@ -187,7 +193,7 @@ actor OrderedGate {
                 completed.increment()
             }
         }
-        await wait { submitted.value == 4000 && completed.value >= 3934 }
+        await wait { submitted.value == 4000 && completed.value >= 3934 && gate.entered.value == 2 }
         let full = await cache.statistics
         precondition(full.active == 2 && full.pending <= 64 && full.waiters <= 66)
         tasks.forEach { $0.cancel() }
@@ -204,11 +210,12 @@ actor OrderedGate {
     }
     static func cachedMissesAndEviction() async {
         let misses = Counter()
-        let missing = TrackThumbnailCache(missLifetime: 0.02, loader: { _ in misses.increment(); return nil })
+        let clock = Counter()
+        let missing = TrackThumbnailCache(missLifetime: 1, now: { clock.now }, loader: { _ in misses.increment(); return nil })
         _ = await missing.image(for: request(0))
         _ = await missing.image(for: request(0))
         precondition(misses.value == 1, "missing artwork must be cached")
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        clock.increment()
         _ = await missing.image(for: request(0))
         precondition(misses.value == 2, "missing artwork must be retried after expiry")
         let reads = Counter()
@@ -224,23 +231,26 @@ actor OrderedGate {
     }
     static func warmCacheBypassesDelay() async {
         let reads = Counter()
-        let cache = TrackThumbnailCache(missLifetime: 0.02, loader: { request in
+        let clock = Counter()
+        let delays = Counter()
+        let cache = TrackThumbnailCache(missLifetime: 1, now: { clock.now }, delay: { duration in
+            delays.increment()
+            try await Task.sleep(nanoseconds: duration)
+        }, loader: { request in
             reads.increment()
             return request == Self.request(0) ? NSImage(size: NSSize(width: 80, height: 80)) : nil
         })
         let original = await cache.image(for: request(0))
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        let start = Date()
+        clock.increment()
         let cached = await cache.image(for: request(0), delayIfMissing: 2_000_000_000)
         precondition(cached === original && reads.value == 1, "decoded thumbnails must not expire with misses")
-        precondition(Date().timeIntervalSince(start) < 1, "warm thumbnails must bypass scroll debounce")
+        precondition(delays.value == 0, "warm thumbnails must bypass scroll debounce")
         _ = await cache.image(for: request(1))
-        let missStart = Date()
         _ = await cache.image(for: request(1), delayIfMissing: 2_000_000_000)
-        precondition(reads.value == 2 && Date().timeIntervalSince(missStart) < 1,
+        precondition(reads.value == 2 && delays.value == 0,
                      "cached missing artwork must also bypass scroll debounce")
-        let delayed = Task { await cache.image(for: request(2), delayIfMissing: 2_000_000_000) }
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        let delayed = Task { await cache.image(for: request(2), delayIfMissing: 60_000_000_000) }
+        await wait { delays.value == 1 }
         delayed.cancel()
         let cancelled = await delayed.value
         precondition(cancelled == nil && reads.value == 2, "recycled rows must cancel before reading artwork")
@@ -270,7 +280,8 @@ actor OrderedGate {
         }
         let manager = CountingFileManager()
         let disk = ArtworkFileCache(rootURL: root)
-        let resolver = ArtworkResolver(cache: disk, fileManager: manager)
+        let clock = Counter()
+        let resolver = ArtworkResolver(cache: disk, fileManager: manager, now: { clock.now })
         let loads = Counter()
         let thumbnails = TrackThumbnailCache(loader: { request in
             loads.increment()
@@ -291,7 +302,10 @@ actor OrderedGate {
         }
         precondition(MetadataEngine.largeReads.value == 0, "list requests must bypass full artwork compression")
         precondition(MetadataEngine.rawReads.value == 0, "external covers must bypass embedded metadata reads")
-        precondition(manager.listings.value < 10, "must not enumerate a 4,000-track directory for every row")
+        precondition(manager.listings.value == 1, "one unexpired directory index must serve all 4,000 tracks")
+        for _ in 0..<5 { clock.increment() }
+        _ = await resolver.artworkData(for: requests[0])
+        precondition(manager.listings.value == 2, "an expired directory index must be rebuilt")
         _ = disk.cacheSize() // flush pending disk writes
         let files = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("ArtworkCache/images").path)
         precondition(files.count == 1 && files[0].hasSuffix(".jpg"), "shared folder artwork must have one thumbnail file")
@@ -313,6 +327,28 @@ actor OrderedGate {
         try Data([0, 1]).write(to: requests[0].audioURL)
         _ = await resolver.artworkData(for: requests[0])
         precondition(MetadataEngine.rawReads.value == 3)
+        // The same cache must continue working above the old 1,024-image cutoff.
+        for index in 0..<1025 {
+            let file = music.appendingPathComponent("\(index).jpg")
+            try (index < 10 ? raw : Data()).write(to: file)
+        }
+        resolver.invalidateMemoryCache()
+        let priorListings = manager.listings.value
+        for request in requests.prefix(10) {
+            let data = await resolver.artworkData(for: request)
+            precondition(data != nil)
+        }
+        precondition(manager.listings.value == priorListings + 1, "large directories must reuse the stem index")
+        precondition(MetadataEngine.rawReads.value == 3)
+        let oversized = CountingFileManager(additionalImages: (1025...8192).map {
+            music.appendingPathComponent("\($0).jpg", isDirectory: false)
+        })
+        let largeResolver = ArtworkResolver(cache: disk, fileManager: oversized, now: { clock.now })
+        for request in requests.prefix(10) {
+            let data = await largeResolver.artworkData(for: request)
+            precondition(data != nil)
+        }
+        precondition(oversized.listings.value == 1, "a single oversized index should remain reusable")
         _ = disk.cacheSize()
         print("8,000 thumbnail requests: \(Date().timeIntervalSince(start))s; folder listings=\(manager.listings.value); disk files=\(files.count)")
     }

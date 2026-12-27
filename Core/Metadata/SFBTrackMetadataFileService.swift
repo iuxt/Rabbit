@@ -152,7 +152,7 @@ actor SFBTrackMetadataFileService {
 
         do {
             switch id3Container {
-            case .mpeg, .wave, .aiff, .trueAudio, .flac:
+            case .mpeg, .wave, .aiff, .trueAudio, .flac, .ogg:
                 try ID3TrackMetadataWriter.write(patch, to: target.url)
             case .nativeMetadata:
                 try writeNonID3Metadata(target: target, patch: patch)

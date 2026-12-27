@@ -6,13 +6,26 @@ trap 'rm -rf "$test_dir"' EXIT
 cat > "$test_dir/QueueStubs.swift" <<'SWIFT'
 import Foundation
 enum AppInfo { static let version = "test" }
-struct Track { var libraryPath: String { url.standardizedFileURL.path }; let id: UUID; let trackId: Int64?; let url: URL; var title: String; var artist = "Artist"; var album = "Album"; var duration = 180.0 }
+struct Track { var libraryPath: String { url.standardizedFileURL.path }; var id: UUID; let trackId: Int64?; let url: URL; var title: String; var artist = "Artist"; var album = "Album"; var duration = 180.0
+ func withRowID(_ id: UUID) -> Track { var copy = self; copy.id = id; return copy }
+}
 struct Playlist { var tracks: [Track] }
 class LibraryManager { var tracks: [Track] = [] }
-class PlaybackManager { var currentTrack: Track?; var currentTime = 0.0; func playTrack(_ track: Track) { currentTrack = track }; func stop() {}; func seekTo(time: Double) {}; func updateNowPlayingInfo() {} }
+class PlaybackManager { var currentTrack: Track?; var restoredUITrack: Track?; var currentTime = 0.0; func playTrack(_ track: Track) { currentTrack = track }; func stop() {}; func seekTo(time: Double) {}; func updateNowPlayingInfo() {} }
 enum RepeatMode { case off, all, one }
 enum QueueSource { case library, folder, playlist }
-class PlaylistManager { enum QueueSource { case library, folder, playlist }; var libraryManager: LibraryManager?; var audioPlayer: PlaybackManager?; var currentQueue: [Track] = []; var currentQueueIndex = -1; var currentPlaylist: Playlist?; var currentQueueSource: QueueSource = .library; var isShuffleEnabled = false; var repeatMode: RepeatMode = .off }
+class PlaylistManager {
+ enum QueueSource { case library, folder, playlist }
+ var libraryManager: LibraryManager?
+ var audioPlayer: PlaybackManager?
+ var queueRevision: UInt64 = 0
+ var currentQueue: [Track] = [] { didSet { queueRevision &+= 1 } }
+ var currentQueueIndex = -1
+ var currentPlaylist: Playlist?
+ var currentQueueSource: QueueSource = .library
+ var isShuffleEnabled = false
+ var repeatMode: RepeatMode = .off
+}
 enum Logger { static func info(_ message: String) {} }
 
 SWIFT
@@ -22,6 +35,19 @@ import Foundation
  static func main() {
  let tracks = (0..<4).map { Track(id: UUID(), trackId: Int64($0), url: URL(fileURLWithPath: "/tmp/track-\($0)"), title: String($0)) }
  let m = PlaylistManager(); let a = PlaybackManager(); m.audioPlayer = a
+ m.libraryManager = LibraryManager()
+ m.playPreviousTrack()
+ m.playNextTrack()
+ precondition(m.queueRevision == 0, "An empty library must not cancel a pending restore")
+ a.currentTrack = tracks[0]; a.restoredUITrack = tracks[0]
+ m.libraryManager?.tracks = tracks
+ m.playPreviousTrack()
+ m.playNextTrack()
+ precondition(m.queueRevision == 0 && m.currentQueue.isEmpty, "Wait for the saved queue, even if the library is ready")
+ m.clearQueue()
+ precondition(m.queueRevision != 0 && a.currentTrack == nil && a.restoredUITrack == nil)
+ m.playNextTrack()
+ precondition(m.currentQueue.count == 4 && a.currentTrack?.id == tracks[0].id)
  m.currentQueue = tracks; m.currentQueueIndex = 1; a.currentTrack = tracks[1]
  m.playNext(tracks[0])
  precondition(m.currentQueue.map(\.title) == ["1", "0", "2", "3"])
@@ -41,17 +67,38 @@ import Foundation
  precondition(a.currentTrack?.trackId == 2)
  m.currentQueue = tracks; m.currentQueueIndex = 2
  m.removeTrashedTrackFromQueue(tracks[0]); precondition(m.currentQueueIndex == 1)
- let state = PlaybackState(currentTrack: tracks[1], playbackPosition: 10, queue: tracks,
+ let state = PlaybackState(currentTrack: tracks[1], playbackPosition: 10, queue: .init(tracks),
  currentQueueIndex: 1, queueSource: .library, sourceIdentifier: nil, volume: 1,
  isMuted: false, shuffleEnabled: false, repeatMode: .off)
  precondition(state.restoredQueueIndex(in: Array(tracks.dropFirst())) == 0)
  precondition(state.restoredQueueIndex(in: []) == -1)
  let repeated = [tracks[0], tracks[1], tracks[0], tracks[2]]
- let second = PlaybackState(currentTrack: tracks[0], playbackPosition: 12, queue: repeated,
+ let second = PlaybackState(currentTrack: tracks[0], playbackPosition: 12, queue: .init(repeated),
  currentQueueIndex: 2, queueSource: .library, sourceIdentifier: nil, volume: 1,
  isMuted: false, shuffleEnabled: false, repeatMode: .off)
  precondition(second.restoredQueueIndex(in: repeated) == 2)
  precondition(second.restoredQueueIndex(in: [tracks[0], tracks[0], tracks[2]], originalIndices: [0, 2, 3]) == 1)
+ let surviving = state.restoredQueue(from: [tracks[0], tracks[2], tracks[3]], isReadable: { _ in true })!
+ precondition(surviving.tracks[surviving.index].trackId == 2 && surviving.position == 0)
+ let offline = state.restoredQueue(from: tracks, isReadable: { $0 == tracks[3].url })!
+ precondition(offline.tracks[offline.index].trackId == 3 && offline.position == 0)
+ precondition(state.restoredQueue(from: tracks, isReadable: { _ in false }) == nil)
+ let restored = second.restoredQueue(from: tracks, isReadable: { _ in true })!
+ precondition(restored.index == 2 && restored.position == 12)
+ m.currentQueue = restored.tracks
+ m.playFromQueue(at: restored.index)
+ m.shuffleCurrentQueue()
+ precondition(m.currentQueue[0].id == restored.tracks[2].id)
+ precondition(Set(m.currentQueue.map(\.id)) == Set(restored.tracks.map(\.id)))
+ m.clearQueue()
+ m.enqueue(tracks, playNext: true)
+ precondition(a.currentTrack?.trackId == 0 && m.currentQueue.map(\.id) == tracks.map(\.id))
+ m.playFromQueue(at: 2)
+ m.enqueue([tracks[1], tracks[3], tracks[2], tracks[0], tracks[1]], playNext: true)
+ precondition(m.currentQueueIndex == 0 && a.currentTrack?.trackId == 2)
+ precondition(m.currentQueue.compactMap(\.trackId) == [2,1,3,0])
+ m.enqueue(tracks, playNext: false)
+ precondition(m.currentQueue.compactMap(\.trackId) == [2,1,3,0])
  print("Queue and playback restoration regressions passed")
  }
 }
@@ -151,7 +198,7 @@ import Foundation
  // Only the Rabbit marker supplies an ID. Loading must leave the file untouched.
  let rabbitID = UUID()
  let taggedURL = root.appendingPathComponent("playlists/Tagged.m3u")
- let content = "#EXTM3U\n#OTHER-ID:\(UUID())\n#RABBIT-ID:\(rabbitID)\n../known.mp3\n"
+ let content = "#EXTM3U\n#OTHER-ID:\(UUID())\n#RABBIT-ID:\(rabbitID)\n#PLAYLIST:Test\n#EXTINF:30,Song\n../known.mp3\n#memo\n"
  try content.write(to: taggedURL, atomically: true, encoding: .utf8)
  let taggedLoad = await store.loadPlaylists(from: [Folder(url: root)], databaseManager: db)
  guard let tagged = taggedLoad.playlists.first(where: {
@@ -163,6 +210,8 @@ import Foundation
  _ = try store.write(tracks: tagged.tracks + [other], for: tagged)
  let saved = try String(contentsOf: taggedURL, encoding: .utf8)
  precondition(saved.hasPrefix("#EXTM3U\r\n#RABBIT-ID:\(rabbitID)\r\n"))
+ precondition(saved.contains("#PLAYLIST:Test\r\n#EXTINF:30,Song\r\n../known.mp3\r\n"))
+ precondition(saved.contains("#OTHER-ID:") && saved.contains("#memo"))
  print("M3U identity, duplicate occurrences, offline order, and stale-write regressions passed")
  }
 }
@@ -180,7 +229,7 @@ out = Path(sys.argv[1])
 source = Path('Managers/Database/DMFolders.swift').read_text()
 method = source[source.index('    private func enumerateFolderContents('):source.index('    /// Remove tracks from database')].replace('private func', 'func', 1)
 (out / 'Scan.swift').write_text('''import Foundation
-struct FolderEnumerationResult { let musicFiles: [URL]; let cueFiles: [URL]; let modificationDates: [URL: Date]; let unsupportedFiles: [(url: URL, extension: String)] }
+''' + source[source.index('struct ScannedFileVersion {'):source.index('extension DatabaseManager {')] + '''
 enum DatabaseError: Error { case scanFailed(String) }
 enum AudioFormat { static func isNotSupported(_ ext: String) -> Bool { false } }
 enum Logger { static func info(_ value: String) {} }
@@ -198,8 +247,14 @@ do {
     fatalError("An unreadable subtree must abort enumeration before pruning")
 } catch { }
 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path)
+let album = root.appendingPathComponent("Folder.cue", isDirectory: true)
+try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+try Data([1, 2]).write(to: album.appendingPathComponent("Track.mp3"))
+try Data().write(to: album.appendingPathComponent("Real.cue"))
+try FileManager.default.createDirectory(at: root.appendingPathComponent("Directory.mp3"), withIntermediateDirectories: true)
 let complete = try Scanner().enumerateFolderContents(from: root, supportedExtensions: ["mp3"])
-precondition(complete.musicFiles.count == 2)
+precondition(complete.musicFiles.count == 3 && complete.cueFiles.map { $0.lastPathComponent } == ["Real.cue"])
+precondition(complete.fileVersions.values.compactMap { $0.size }.sorted() == [0, 0, 2])
 print("Incomplete scan regression passed")
 ''')
 track = Path('Models/Core/Track.swift').read_text()

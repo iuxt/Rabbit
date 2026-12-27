@@ -82,7 +82,7 @@ require_pattern "$PLAYBACK" 'guard finishedEntryIsCurrent else \{\s+Logger\.erro
 require_pattern "$PLAYBACK" 'let snapshotPosition = currentTime\.isFinite && currentTime >= 0 \? currentTime : 0' 'Metadata playback snapshots must sanitize invalid positions.'
 require_pattern "$PLAYBACK" 'position: snapshotPosition' 'The metadata snapshot must store the sanitized position.'
 require_pattern "$PLAYBACK" 'pending\.shouldResume\.toggle\(\)' 'A toggle during pending restoration must change only its requested intent.'
-require_pattern "$PLAYBACK" 'if togglePendingPlaybackRequestIntent\(\) \{\s+return\s+\}\s+if togglePendingPlaybackRestoreIntent\(\) \{\s+return\s+\}\s+recordSupersededMetadataFallback\(shouldPlay: !isPlaying\)\s+cancelMetadataRestoreForPlaybackChange\(\)' 'The newest async-load intent must be handled before an older engine settlement.'
+require_pattern "$PLAYBACK" 'if togglePendingPlaybackRequestIntent\(\) \{\s+return\s+\}\s+if togglePendingPlaybackRestoreIntent\(\) \{\s+return\s+\}' 'The newest async-load intent must be handled before an older engine settlement.'
 require_pattern "$PLAYBACK" 'deferMetadataEditPlayIfNeeded\(track\)' 'Same-track play must defer while its metadata file is being written.'
 require_pattern "$PLAYBACK" 'deferMetadataWritePlayIfNeeded\(track\)' 'A non-current write target must also defer playback.'
 require_pattern "$PLAYBACK" 'stageMetadataEditSupersedingTrack\(track\)' 'Different-track loading must clear the edited FullTrack before returning to normal transport.'
@@ -395,6 +395,10 @@ for forbidden in (
         )
 
 toggle = body("func togglePlayPause()", "func stop()")
+if not (toggle.index("togglePendingPlaybackRestoreIntent()")
+        < toggle.index("recordSupersededMetadataFallback(shouldPlay: !shouldPause)")
+        < toggle.index("cancelMetadataRestoreForPlaybackChange()")):
+    raise SystemExit("Toggle must record the fallback intent after checking for an active restoration.")
 if toggle.index("deferMetadataEditToggleIfNeeded()") > toggle.index(
     "togglePendingPlaybackRequestIntent()"
 ):

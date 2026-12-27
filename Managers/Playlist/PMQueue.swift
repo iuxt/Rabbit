@@ -16,7 +16,10 @@ extension PlaylistManager {
     }
 
     func createLibraryQueue() {
-        guard let library = libraryManager else { return }
+        // A navigation command during startup has no queue to navigate yet.
+        // Even publishing [] would advance queueRevision and cancel restoration.
+        guard audioPlayer?.restoredUITrack == nil,
+              let library = libraryManager, !library.tracks.isEmpty else { return }
         currentQueue = library.tracks
         currentPlaylist = nil
         currentQueueSource = .library
@@ -32,45 +35,75 @@ extension PlaylistManager {
         currentQueueIndex = -1
         currentPlaylist = nil
         audioPlayer?.stop()
+        audioPlayer?.restoredUITrack = nil
         audioPlayer?.currentTrack = nil
         Logger.info("Cleared playback queue")
     }
 
     func playNext(_ track: Track) {
-        if currentQueue.isEmpty || currentQueueIndex < 0 {
-            currentQueue = [track]
-            currentQueueIndex = 0
-            audioPlayer?.playTrack(track)
-            return
-        }
-
-        // Moving the playing entry would detach the queue cursor from the engine.
-        if currentQueue.indices.contains(currentQueueIndex),
-           isSameTrack(currentQueue[currentQueueIndex], track) { return }
-
-        if let existingIndex = currentQueue.firstIndex(where: { isSameTrack($0, track) }) {
-            currentQueue.remove(at: existingIndex)
-            if existingIndex <= currentQueueIndex {
-                currentQueueIndex -= 1
-            }
-        }
-
-        currentQueue.insert(track, at: min(currentQueueIndex + 1, currentQueue.count))
-        Logger.info("Added track to playback queue to play up next")
+        enqueue([track], playNext: true)
     }
 
     func addToQueue(_ track: Track) {
-        if currentQueue.isEmpty {
-            currentQueue = [track]
-            currentQueueIndex = 0
-            audioPlayer?.playTrack(track)
+        enqueue([track], playNext: false)
+    }
+
+    /// Batch the entire edit so Combine sees one queue change and the engine
+    /// never primes an intermediate successor. Preserve the order of selection.
+    func enqueue(_ tracks: [Track], playNext: Bool) {
+        guard let first = tracks.first else { return }
+        let queue = currentQueue
+        guard !queue.isEmpty, !playNext || queue.indices.contains(currentQueueIndex) else {
+            playTrack(first, fromTracks: tracks)
             return
         }
 
-        if !currentQueue.contains(where: { isSameTrack($0, track) }) {
-            currentQueue.append(track)
-            Logger.info("Added track to playback queue")
+        // Track IDs are available for library rows. When the selection includes
+        // an unindexed file, use the virtual library path for both collections.
+        if tracks.contains(where: { $0.trackId == nil }) || queue.contains(where: { $0.trackId == nil }) {
+            enqueue(tracks, in: queue, playNext: playNext, key: { $0.libraryPath })
+        } else {
+            enqueue(tracks, in: queue, playNext: playNext, key: { $0.trackId })
         }
+    }
+
+    private func enqueue<Key: Hashable>(
+        _ tracks: [Track], in queue: [Track], playNext: Bool, key: (Track) -> Key
+    ) {
+        guard playNext else {
+            var seen = Set(queue.map(key))
+            let additions = tracks.filter { seen.insert(key($0)).inserted }
+            if !additions.isEmpty { currentQueue = queue + additions }
+            return
+        }
+
+        let playing = key(queue[currentQueueIndex])
+        var destinations: [Key: Int] = [:]
+        var upcoming: [Track] = []
+        for track in tracks {
+            let identity = key(track)
+            guard identity != playing, destinations[identity] == nil else { continue }
+            destinations[identity] = upcoming.count
+            upcoming.append(track)
+        }
+        guard !upcoming.isEmpty else { return }
+
+        var remaining: [Track] = []
+        remaining.reserveCapacity(queue.count + upcoming.count)
+        var anchor = currentQueueIndex
+        for (index, track) in queue.enumerated() {
+            if let destination = destinations.removeValue(forKey: key(track)) {
+                // Move one occurrence with its own row ID. Other occurrences
+                // of this track in an imported playlist keep their positions.
+                upcoming[destination] = track
+                if index < currentQueueIndex { anchor -= 1 }
+            } else {
+                remaining.append(track)
+            }
+        }
+        remaining.insert(contentsOf: upcoming, at: anchor + 1)
+        currentQueueIndex = anchor
+        currentQueue = remaining
     }
 
     /// 追加单曲到现有播放队列并立即播放：若曲目已在队列中，则直接跳到它
@@ -145,18 +178,23 @@ extension PlaylistManager {
     internal func shuffleCurrentQueue() {
         guard !currentQueue.isEmpty else { return }
 
-        if let currentTrack = audioPlayer?.currentTrack,
-           let currentIndex = currentQueue.firstIndex(where: { isSameTrack($0, currentTrack) }) {
-            var tracksToShuffle = currentQueue
-            tracksToShuffle.remove(at: currentIndex)
-            tracksToShuffle.shuffle()
-
-            currentQueue = [currentTrack] + tracksToShuffle
-            currentQueueIndex = 0
-        } else {
-            currentQueue.shuffle()
-            currentQueueIndex = 0
+        var queue = currentQueue
+        // The same song can occur more than once. Anchor the occurrence under
+        // the cursor and keep every queue row, including its original ID.
+        let currentIndex = audioPlayer?.currentTrack.flatMap { track in
+            if queue.indices.contains(currentQueueIndex), isSameTrack(queue[currentQueueIndex], track) {
+                return currentQueueIndex
+            }
+            return queue.firstIndex { isSameTrack($0, track) }
         }
+        if let currentIndex {
+            queue.swapAt(0, currentIndex)
+            queue[1...].shuffle()
+        } else {
+            queue.shuffle()
+        }
+        currentQueue = queue
+        currentQueueIndex = 0
         Logger.info("Shuffled the playback queue")
     }
 }

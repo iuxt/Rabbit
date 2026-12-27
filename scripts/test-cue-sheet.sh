@@ -58,20 +58,26 @@ index 01 00:00:00
 let root = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
 let cueURL = root.appendingPathComponent("disc.cue")
 let sources = [root.appendingPathComponent("a.flac"), root.appendingPathComponent("sub/b.flac")]
-expect(try multi.resolveSources(relativeTo: cueURL, audioURLs: sources) == sources, "Multi-FILE with Windows path separators")
+expect(try multi.resolveSources(relativeTo: cueURL, using: .init(sources)) == sources, "Multi-FILE with Windows path separators")
 let albumSource = root.appendingPathComponent("Album image.FLAC")
-expect(try sheet.resolveSources(relativeTo: cueURL, audioURLs: [albumSource]) == [albumSource, albumSource], "Correct stale .wav extension and case")
+expect(try sheet.resolveSources(relativeTo: cueURL, using: .init([albumSource])) == [albumSource, albumSource], "Correct stale .wav extension and case")
 do {
-    _ = try sheet.resolveSources(relativeTo: cueURL, audioURLs: [albumSource, root.appendingPathComponent("Album image.ape")])
+    _ = try sheet.resolveSources(relativeTo: cueURL, using: .init([albumSource, root.appendingPathComponent("Album image.ape")]))
     preconditionFailure("Ambiguous source should not be guessed")
 } catch {}
 do {
-    _ = try sheet.resolveSources(relativeTo: cueURL, audioURLs: [])
+    _ = try sheet.resolveSources(relativeTo: cueURL, using: .init([]))
     preconditionFailure("Missing source should not hide ordinary audio")
 } catch {}
+let exact = root.appendingPathComponent("Album image.wav")
+let caseVariant = root.appendingPathComponent("ALBUM IMAGE.WAV")
+let index = CueSheet.SourceIndex([caseVariant, albumSource, exact])
+expect(try sheet.resolveSources(relativeTo: cueURL, using: index) == [exact, exact], "Exact path wins even with ambiguous stems")
+let caseIndex = CueSheet.SourceIndex([albumSource, caseVariant])
+expect(try sheet.resolveSources(relativeTo: cueURL, using: caseIndex) == [caseVariant, caseVariant], "Case-only correction precedes extension fallback")
 let absolute = try CueSheet.parse("FILE /private/a.flac WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00")
 do {
-    _ = try absolute.resolveSources(relativeTo: cueURL, audioURLs: [URL(fileURLWithPath: "/private/a.flac")])
+    _ = try absolute.resolveSources(relativeTo: cueURL, using: .init([URL(fileURLWithPath: "/private/a.flac")]))
     preconditionFailure("Absolute paths must not escape granted folder")
 } catch {}
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -80,10 +86,10 @@ let linkedSource = root.appendingPathComponent("alias.flac")
 try Data().write(to: realSource)
 try FileManager.default.createSymbolicLink(at: linkedSource, withDestinationURL: realSource)
 let linkedSheet = try CueSheet.parse("FILE alias.flac WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00")
-expect(try linkedSheet.resolveSources(relativeTo: cueURL, audioURLs: [realSource]) == [realSource],
+expect(try linkedSheet.resolveSources(relativeTo: cueURL, using: .init([realSource])) == [realSource],
        "CUE symlinks must match the scanner's resolved audio paths")
 do {
-    _ = try linkedSheet.resolveSources(relativeTo: cueURL, audioURLs: [albumSource])
+    _ = try linkedSheet.resolveSources(relativeTo: cueURL, using: .init([albumSource]))
     preconditionFailure("A symlink must not admit an audio source absent from enumeration")
 } catch {}
 let realDirectory = root.appendingPathComponent("audio")
@@ -92,7 +98,7 @@ try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link
 let convertedSource = realDirectory.appendingPathComponent("converted.flac")
 try Data().write(to: convertedSource)
 let linkedDirectorySheet = try CueSheet.parse("FILE linked-audio/converted.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00")
-expect(try linkedDirectorySheet.resolveSources(relativeTo: cueURL, audioURLs: [convertedSource]) == [convertedSource],
+expect(try linkedDirectorySheet.resolveSources(relativeTo: cueURL, using: .init([convertedSource])) == [convertedSource],
        "Extension correction must still work under a symlinked directory")
 for encoding: String.Encoding in [.utf8, .utf16, String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))] {
     try content.data(using: encoding)!.write(to: cueURL)

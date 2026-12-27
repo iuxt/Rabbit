@@ -80,11 +80,22 @@ actor GlobalScanState {
     }
 }
 
+/// Keep both fields used by the folder hash when deciding which files to re-read.
+struct ScannedFileVersion {
+    let modified: Date?
+    let size: Int64?
+
+    init(_ values: URLResourceValues) {
+        modified = values.contentModificationDate
+        size = values.fileSize.map(Int64.init)
+    }
+}
+
 /// Result of a single-pass folder enumeration
 struct FolderEnumerationResult {
     let musicFiles: [URL]
     let cueFiles: [URL]
-    let modificationDates: [URL: Date]  // audio file URL -> contentModificationDate (captured during enumeration)
+    let fileVersions: [URL: ScannedFileVersion]
     let unsupportedFiles: [(url: URL, extension: String)]
 }
 
@@ -532,7 +543,7 @@ extension DatabaseManager {
         try await processMusicFilesInBatches(
             musicFiles: musicFiles,
             folderId: folderId,
-            modificationDates: enumeration.modificationDates,
+            fileVersions: enumeration.fileVersions,
             folderName: folder.name,
             // A missing hash also marks an incomplete scan. Retry metadata even
             // when a failed hard refresh left the file's mtime unchanged.
@@ -576,7 +587,7 @@ extension DatabaseManager {
 
         var musicFiles: [URL] = []
         var cueFiles: [URL] = []
-        var modificationDates: [URL: Date] = [:]
+        var fileVersions: [URL: ScannedFileVersion] = [:]
         var unsupportedFiles: [(url: URL, extension: String)] = []
         // De-duplicate by resolved path so a symlinked file and its target (or two
         // symlinks pointing at the same file) are ingested exactly once.
@@ -585,13 +596,23 @@ extension DatabaseManager {
         while let fileURL = enumerator.nextObject() as? URL {
             let fileExtension = fileURL.pathExtension.lowercased()
 
-            guard !fileExtension.isEmpty else { continue }
+            guard supportedExtensions.contains(fileExtension) || fileExtension == "cue"
+                    || AudioFormat.isNotSupported(fileExtension) else { continue }
 
             // Resolve symlinks before storage/dedup so the DB holds the real file path
             // and metadata reads target the actual file. Without this, a symlink and its
             // target (or several links to one file) would be ingested as duplicates, and
             // self-referential symlink chains could loop the enumerator on some configs.
             let resolvedURL = (fileURL.resolvingSymlinksInPath()).standardizedFileURL
+            // File extensions also occur on directories. Inspect symlink targets,
+            // retaining the enumerator's prefetched attributes for ordinary files.
+            let values = try fileURL.resourceValues(forKeys: [
+                .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey
+            ])
+            let attributes = values.isSymbolicLink == true
+                ? try resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+                : values
+            guard attributes.isRegularFile == true else { continue }
             let resolvedPath = resolvedURL.path
             guard seenResolvedPaths.insert(resolvedPath).inserted else {
                 // Already ingested this exact file via another path/symlink.
@@ -600,12 +621,7 @@ extension DatabaseManager {
 
             if supportedExtensions.contains(fileExtension) {
                 musicFiles.append(resolvedURL)
-                // Reuse the modification date the enumerator already prefetched (via
-                // includingPropertiesForKeys) so processing doesn't stat each file
-                // again. Key by resolvedURL to match how musicFiles/lookups address it.
-                if let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
-                    modificationDates[resolvedURL] = modDate
-                }
+                fileVersions[resolvedURL] = ScannedFileVersion(attributes)
             } else if fileExtension == "cue" {
                 cueFiles.append(resolvedURL)
             } else if AudioFormat.isNotSupported(fileExtension) {
@@ -623,7 +639,7 @@ extension DatabaseManager {
         return FolderEnumerationResult(
             musicFiles: musicFiles,
             cueFiles: cueFiles,
-            modificationDates: modificationDates,
+            fileVersions: fileVersions,
             unsupportedFiles: unsupportedFiles
         )
     }
@@ -708,7 +724,7 @@ extension DatabaseManager {
     private func processMusicFilesInBatches(
         musicFiles: [URL],
         folderId: Int64,
-        modificationDates: [URL: Date] = [:],
+        fileVersions: [URL: ScannedFileVersion],
         folderName: String,
         hardRefresh: Bool = false,
         existingFullTracksByPath: [String: FullTrack],
@@ -727,7 +743,7 @@ extension DatabaseManager {
                     batchWithFolderId,
                     hardRefresh: hardRefresh,
                     existingFullTracksByPath: existingFullTracksByPath,
-                    modificationDates: modificationDates,
+                    fileVersions: fileVersions,
                     scanState: scanState,
                     folderName: folderName,
                     totalFilesInFolder: totalFiles,

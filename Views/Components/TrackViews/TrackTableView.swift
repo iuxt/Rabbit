@@ -188,7 +188,7 @@ struct TrackTableView: View {
         }
 
         let order: [KeyPathComparator<Track>]
-        if entityID != nil || playlistID != nil {
+        if sortContext == .search || entityID != nil || playlistID != nil {
             order = sortContext.normalized(sortOrder)
         } else if let savedSort = UserDefaults.standard.dictionary(forKey: "trackTableSortOrder"),
                   let key = savedSort["key"] as? String,
@@ -244,7 +244,7 @@ struct TrackTableView: View {
         if !selection.isEmpty {
             selection.formIntersection(tracks.lazy.map(\.id))
         }
-        guard !isCustomSort, tracks.count > 1 else { return }
+        guard !isCustomSort, !newSortOrder.isEmpty, tracks.count > 1 else { return }
 
         let initialTracks = tracks
         let effectiveSortOrder = sortContext.normalized(newSortOrder)
@@ -271,7 +271,7 @@ struct TrackTableView: View {
     private func saveSortOrderToUserDefaults(_ sortOrder: [KeyPathComparator<Track>], key: String = "trackTableSortOrder") {
         let field = TrackSortField.detect(from: sortOrder)
         // Album/folder/playlist position sorts must not become the library default.
-        guard playlistID == nil, TrackSortContext.library.normalized(sortOrder) == sortOrder else { return }
+        guard sortContext != .search, playlistID == nil, TrackSortContext.library.normalized(sortOrder) == sortOrder else { return }
         let ascending = TrackSortField.isAscending(from: sortOrder)
         let storage: [String: Any] = ["key": field.storageKey, "ascending": ascending]
         UserDefaults.standard.set(storage, forKey: key)

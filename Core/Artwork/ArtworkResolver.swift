@@ -5,23 +5,27 @@ final class ArtworkResolver {
 
     private let cache: ArtworkFileCache
     private let fileManager: FileManager
+    private let now: @Sendable () -> Date
     private let loadLimiter = ArtworkLoadLimiter()
     private let missingEmbedded = NSCache<NSString, NSDate>()
     private let directories = NSCache<NSString, DirectoryArtwork>()
 
     private final class DirectoryArtwork {
         let modifiedAt: Date?
-        let expiresAt = Date().addingTimeInterval(5)
-        let candidates: [URL]
-        init(modifiedAt: Date?, candidates: [URL]) {
+        let expiresAt: Date
+        let index: ExternalArtworkResolver.DirectoryIndex
+        init(modifiedAt: Date?, candidates: [URL], now: Date) {
             self.modifiedAt = modifiedAt
-            self.candidates = candidates
+            self.expiresAt = now.addingTimeInterval(5)
+            self.index = ExternalArtworkResolver.DirectoryIndex(candidates)
         }
     }
 
-    init(cache: ArtworkFileCache = .shared, fileManager: FileManager = .default) {
+    init(cache: ArtworkFileCache = .shared, fileManager: FileManager = .default,
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.cache = cache
         self.fileManager = fileManager
+        self.now = now
         missingEmbedded.countLimit = 8192
         directories.countLimit = 128
         directories.totalCostLimit = 8192
@@ -45,13 +49,12 @@ final class ArtworkResolver {
             if let data = cachedOrFileArtwork(for: request, fileURL: cover) { return data }
             // Album-named/folder covers next to the CUE apply to all its files,
             // including audio in subdirectories.
-            let sheetCandidates = artworkCandidates(in: sheetURL.deletingLastPathComponent())
+            let sheetCandidates = artworkCandidates(for: sheetURL, albumTitle: request.albumTitle)
             if let sharedURL = ExternalArtworkResolver.artworkURL(forAudioURL: sheetURL,
                     candidates: sheetCandidates, albumTitle: request.albumTitle),
                let data = cachedOrFileArtwork(for: request, fileURL: sharedURL) { return data }
         }
-        let directory = request.audioURL.deletingLastPathComponent()
-        let candidates = artworkCandidates(in: directory)
+        let candidates = artworkCandidates(for: request.audioURL, albumTitle: request.albumTitle)
 
         if let sameStemURL = ExternalArtworkResolver.sameStemArtworkURL(forAudioURL: request.audioURL, candidates: candidates),
            let sameStem = cachedOrFileArtwork(for: request, fileURL: sameStemURL) {
@@ -102,7 +105,7 @@ final class ArtworkResolver {
         }
 
         let missKey = key.filename as NSString
-        if let expiry = missingEmbedded.object(forKey: missKey), expiry.timeIntervalSinceNow > 0 {
+        if let expiry = missingEmbedded.object(forKey: missKey), expiry.timeIntervalSince(now()) > 0 {
             return nil
         }
         if let cached = cache.data(for: key) {
@@ -118,7 +121,7 @@ final class ArtworkResolver {
         }
         guard !Task.isCancelled else { return nil }
         guard let data else {
-            missingEmbedded.setObject(Date().addingTimeInterval(60) as NSDate, forKey: missKey)
+            missingEmbedded.setObject(now().addingTimeInterval(60) as NSDate, forKey: missKey)
             return nil
         }
 
@@ -186,23 +189,23 @@ final class ArtworkResolver {
         }
     }
 
-    private func artworkCandidates(in directory: URL) -> [URL] {
-        var directory = directory
+    private func artworkCandidates(for audioURL: URL, albumTitle: String?) -> [URL] {
+        var directory = audioURL.deletingLastPathComponent()
         directory.removeAllCachedResourceValues()
         let key = directory.path as NSString
         let modified = try? directory.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         if let entry = directories.object(forKey: key),
-           entry.modifiedAt == modified, entry.expiresAt > Date() {
-            return entry.candidates
+           entry.modifiedAt == modified, entry.expiresAt > now() {
+            return entry.index.candidates(for: audioURL, albumTitle: albumTitle)
         }
         let candidates = ((try? fileManager.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         )) ?? []).filter { AlbumArtFormat.isSupported($0.pathExtension) }
-        // Never retain an entire large music directory or an unbounded image listing.
-        if candidates.count <= 1024 {
-            directories.setObject(DirectoryArtwork(modifiedAt: modified, candidates: candidates),
-                                  forKey: key, cost: max(1, candidates.count))
-        }
-        return candidates
+        // An oversized directory occupies the entire budget on its own.
+        // NSCache drops entries costing more than its limit immediately.
+        let entry = DirectoryArtwork(modifiedAt: modified, candidates: candidates, now: now())
+        let cost = min(directories.totalCostLimit, max(1, candidates.count))
+        directories.setObject(entry, forKey: key, cost: cost)
+        return entry.index.candidates(for: audioURL, albumTitle: albumTitle)
     }
 }

@@ -14,6 +14,7 @@ struct LibraryView: View {
     @State private var selectedTrackID: UUID?
     @State private var isViewReady = false
     @State private var trackTableSortOrder = [KeyPathComparator(\Track.title)]
+    @State private var searchSortOrder: [KeyPathComparator<Track>] = []
     @State private var filterUpdateTask: Task<Void, Never>?
     @State private var lastFilterUpdateAt: Date = .distantPast
 
@@ -53,6 +54,7 @@ struct LibraryView: View {
                     updateFilteredTracks()
                 }
                 .onChange(of: libraryManager.globalSearchText) {
+                    searchSortOrder = []
                     updateFilteredTracks()
                 }
                 .onChange(of: libraryManager.searchResults) {
@@ -67,8 +69,8 @@ struct LibraryView: View {
     // MARK: - Tracks List View
 
     private var sortContext: TrackSortContext {
-        if libraryManager.globalSearchText.isEmpty,
-           selectedFilterType == .albums,
+        if !libraryManager.globalSearchText.isEmpty { return .search }
+        if selectedFilterType == .albums,
            let item = selectedFilterItem, !item.isAllItem {
             return .album
         }
@@ -80,7 +82,7 @@ struct LibraryView: View {
             // Header
             TrackListHeader(
                 title: headerTitle,
-                sortOrder: $trackTableSortOrder,
+                sortOrder: sortContext == .search ? $searchSortOrder : $trackTableSortOrder,
                 tableRowSize: $trackTableRowSize,
                 sortContext: sortContext
             )
@@ -96,7 +98,7 @@ struct LibraryView: View {
                     selectedTrackID: $selectedTrackID,
                     playlistID: nil,
                     entityID: nil,
-                    sortOrder: $trackTableSortOrder,
+                    sortOrder: sortContext == .search ? $searchSortOrder : $trackTableSortOrder,
                     onPlayTrack: { track in
                         playlistManager.playTrack(track, fromTracks: cachedFilteredTracks)
                         playlistManager.currentQueueSource = .library

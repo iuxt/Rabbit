@@ -7187,6 +7187,16 @@
         }
       }
     },
+    "Relevance": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相关性"
+          }
+        }
+      }
+    },
     "Release Details": {
       "localizations": {
         "zh-Hans": {
@@ -9285,6 +9295,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "标签"
+          }
+        }
+      }
+    },
+    "Tags saved, but the library could not be updated. %1$@": {
+      "comment": "Metadata was written to the audio file but the database update failed. The argument is the underlying error.",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存标签，但未能更新资料库。%1$@"
           }
         }
       }

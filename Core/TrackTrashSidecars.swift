@@ -14,49 +14,69 @@ enum TrackTrashSidecars {
         forAudioURL audioURL: URL,
         fileManager: FileManager = .default
     ) -> [URL] {
-        let directory = audioURL.deletingLastPathComponent()
-        // If enumeration fails, ownership is unknown: preserve all sidecars.
-        guard let contents = try? fileManager.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: []
-        ) else { return [] }
-        let removedPath = audioURL.standardizedFileURL.path
-        let remainingAudio = contents.filter { url in
-            url.standardizedFileURL.path != removedPath
-                && supportedAudioExtensions.contains(url.pathExtension.lowercased())
-                && isRegularFile(url)
-        }
-        let stem = audioURL.deletingPathExtension().lastPathComponent
-        // Conservatively preserve case variants too, including on case-insensitive volumes.
-        let sharesLyrics = remainingAudio.contains {
-            $0.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(stem) == .orderedSame
-        }
-        var urls: [URL] = []
-        if !sharesLyrics {
-            for ext in lyricExtensions {
-                let lyricURL = audioURL.deletingPathExtension().appendingPathExtension(ext)
-                if isRegularFile(lyricURL) { urls.append(lyricURL) }
-            }
-        }
-        if remainingAudio.isEmpty {
-            urls.append(contentsOf: artworkURLs(in: directory, fileManager: fileManager))
-        }
-        return urls
+        sidecars(in: audioURL.deletingLastPathComponent(), for: [audioURL],
+                 excluding: audioURL, fileManager: fileManager).map(\.url)
     }
 
-    private static func artworkURLs(in directory: URL, fileManager: FileManager) -> [URL] {
-        guard let contents = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
+    /// A single move is planned just before trashing its audio. Batch callers
+    /// pass only successful moves, after all audio moves in the directory.
+    static func sidecars(
+        in directory: URL,
+        for audioURLs: [URL],
+        excluding pendingMove: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> [(owner: URL, url: URL)] {
+        // If enumeration fails, ownership is unknown. Preserve every sidecar.
+        guard let owner = audioURLs.last,
+              let contents = try? fileManager.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isHiddenKey]
+              ) else { return [] }
+
+        let pendingPath = pendingMove?.standardizedFileURL.path
+        var remainingStems = Set<String>()
+        var lyrics: [URL] = []
+        var artwork: [URL] = []
+        for url in contents {
+            let ext = url.pathExtension.lowercased()
+            if supportedAudioExtensions.contains(ext), isRegularFile(url) {
+                if let pendingPath, url.standardizedFileURL.path == pendingPath { continue }
+                remainingStems.insert(foldedStem(url))
+            } else if lyricExtensions.contains(ext), isRegularFile(url) {
+                lyrics.append(url)
+            } else if supportedArtworkExtensions.contains(ext),
+                      knownArtworkFilenames.contains(url.deletingPathExtension().lastPathComponent.lowercased()),
+                      isRegularFile(url),
+                      (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) == false {
+                artwork.append(url)
+            }
         }
 
-        return contents.filter { url in
-            guard isRegularFile(url) else { return false }
-            guard supportedArtworkExtensions.contains(url.pathExtension.lowercased()) else { return false }
-            return knownArtworkFilenames.contains(url.deletingPathExtension().lastPathComponent.lowercased())
+        var result: [(owner: URL, url: URL)] = []
+        if !lyrics.isEmpty {
+            let caseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+                .volumeSupportsCaseSensitiveNames) != false
+            func key(_ url: URL) -> String {
+                caseSensitive ? url.deletingPathExtension().lastPathComponent : foldedStem(url)
+            }
+            var owners: [String: URL] = [:]
+            for audio in audioURLs { owners[key(audio)] = audio }
+            for lyric in lyrics {
+                // Protect shared stems even on case-sensitive volumes. Only move
+                // names a direct lookup of the lowercase lyric extension can open.
+                guard !remainingStems.contains(foldedStem(lyric)),
+                      !caseSensitive || lyric.pathExtension == lyric.pathExtension.lowercased(),
+                      let audio = owners[key(lyric)] else { continue }
+                result.append((audio, lyric))
+            }
         }
+        if remainingStems.isEmpty {
+            result += artwork.map { (owner, $0) }
+        }
+        return result
+    }
+
+    private static func foldedStem(_ url: URL) -> String {
+        url.deletingPathExtension().lastPathComponent.folding(options: .caseInsensitive, locale: nil)
     }
 
     private static func isRegularFile(_ url: URL) -> Bool {
