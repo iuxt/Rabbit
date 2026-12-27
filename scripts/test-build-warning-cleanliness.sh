@@ -77,7 +77,7 @@ if ! rg -n -- '--no-internet-enable' "$build_script" >/dev/null; then
     exit 1
 fi
 
-if ! rg -n 'stage_installer_ds_store "\$dmg_dir"' "$build_script" >/dev/null; then
+if ! rg -n 'cp "\$layout" "\$dmg_source/\.DS_Store"' "$build_script" >/dev/null; then
     printf 'build-installer fallback DMG creation must stage the fixed installer .DS_Store.\n' >&2
     exit 1
 fi

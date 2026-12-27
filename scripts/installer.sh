@@ -35,38 +35,33 @@ warning() { echo -e "⚠️  $1"; }
 info() { echo -e "ℹ️  $1"; }
 
 stage_installer_ds_store() {
-    local target_dir="$1"
-
-    if [ -f "$INSTALLER_DS_STORE" ]; then
-        cp "$INSTALLER_DS_STORE" "$target_dir/.DS_Store"
-    else
-        warning "Installer .DS_Store not found at $INSTALLER_DS_STORE"
-    fi
+    local template="$1" output="$2" dmg_title="$3"
+    python3 "$SCRIPT_DIR/installer_layout.py" "$template" "$output" "$dmg_title" "$APP_NAME.app" \
+        "$DMG_WINDOW_WIDTH" "$DMG_WINDOW_HEIGHT" "$DMG_ICON_SIZE" \
+        "$DMG_APP_ICON_X" "$DMG_APP_ICON_Y" "$DMG_APPLICATIONS_ICON_X" "$DMG_APPLICATIONS_ICON_Y"
 }
 
 prepare_dmg_source() {
     local app_source="$1"
     local dmg_source="$2"
 
-    rm -rf "$dmg_source"
-    mkdir -p "$dmg_source/.background"
-    ditto "$app_source" "$dmg_source/$APP_NAME.app"
-
-    if [ -f "$INSTALLER_BACKGROUND" ]; then
-        cp "$INSTALLER_BACKGROUND" "$dmg_source/.background/install.svg"
-    else
-        warning "Installer background not found at $INSTALLER_BACKGROUND"
+    if [ ! -s "$INSTALLER_BACKGROUND" ]; then
+        error "Missing installer background at $INSTALLER_BACKGROUND"
+        return 1
     fi
-
-    stage_installer_ds_store "$dmg_source"
+    rm -rf "$dmg_source" || return 1
+    mkdir -p "$dmg_source/.background" || return 1
+    ditto "$app_source" "$dmg_source/$APP_NAME.app" || return 1
+    cp "$INSTALLER_BACKGROUND" "$dmg_source/.background/install.svg"
 }
 
 create_dmg_with_layout() {
     local dmg_title="$1"
     local dmg_path="$2"
     local dmg_source="$3"
+    local layout="${4:-}"
     local create_dmg_bin
-    create_dmg_bin="$(create_dmg_command)"
+    create_dmg_bin="$(create_dmg_command)" || return 1
 
     local args=(
         --volname "$dmg_title"
@@ -76,21 +71,68 @@ create_dmg_with_layout() {
         --icon-size "$DMG_ICON_SIZE"
         --icon "$APP_NAME.app" "$DMG_APP_ICON_X" "$DMG_APP_ICON_Y"
         --app-drop-link "$DMG_APPLICATIONS_ICON_X" "$DMG_APPLICATIONS_ICON_Y"
+        --background "$dmg_source/.background/install.svg"
     )
 
-    if [ -f "$dmg_source/.background/install.svg" ]; then
-        args+=(--background "$dmg_source/.background/install.svg")
-    fi
-
-    if [ "${CREATE_DMG_ALLOW_APPLESCRIPT:-false}" != true ] && [ -f "$INSTALLER_DS_STORE" ]; then
-        args+=(--add-file ".DS_Store" "$INSTALLER_DS_STORE" 0 0)
-    fi
-
-    if [ "${CREATE_DMG_ALLOW_APPLESCRIPT:-false}" != true ]; then
-        args+=(--skip-jenkins)
+    # create-dmg removes .DS_Store from its source folder. Add the prepared
+    # copy after mounting. Only --generate-ds-store uses Finder AppleScript.
+    if [ -n "$layout" ]; then
+        args+=(--add-file ".DS_Store" "$layout" 0 0 --skip-jenkins)
     fi
 
     "$create_dmg_bin" "${args[@]}" "$dmg_path" "$dmg_source"
+}
+
+verify_installer_image() (
+    local dmg_path="$1" dmg_title="$2" layout="$3"
+    local mount_dir
+    mount_dir="$(mktemp -d "${TMPDIR:-/tmp}/rabbit-verify.XXXXXX")" || return 1
+    hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "$dmg_path" || {
+        rmdir "$mount_dir"
+        return 1
+    }
+    trap 'diskutil eject "$mount_dir" >/dev/null || exit 1; rmdir "$mount_dir" 2>/dev/null || true' EXIT
+
+    if [ "$(diskutil info -plist "$mount_dir" | plutil -extract VolumeName raw -)" != "$dmg_title" ] ||
+        ! cmp -s "$layout" "$mount_dir/.DS_Store" ||
+        ! cmp -s "$INSTALLER_BACKGROUND" "$mount_dir/.background/install.svg" ||
+        [ ! -d "$mount_dir/$APP_NAME.app" ] ||
+        [ "$(readlink "$mount_dir/Applications")" != /Applications ]; then
+        error "Installer layout verification failed for $dmg_path"
+        return 1
+    fi
+)
+
+create_installer_image() {
+    local app_source="$1" dmg_path="$2" suffix="$3" label="${4:-}"
+    local dmg_title="$APP_NAME $VERSION$label"
+    local dmg_source="$BUILD_DIR/dmg-source-$suffix"
+    local layout="$BUILD_DIR/$suffix.DS_Store"
+    [ "$suffix" = Universal ] || dmg_title="$APP_NAME-$suffix$label"
+
+    stage_installer_ds_store "$INSTALLER_DS_STORE" "$layout" "$dmg_title" || return 1
+    prepare_dmg_source "$app_source" "$dmg_source" || return 1
+    if compatible_create_dmg_available; then
+        create_dmg_with_layout "$dmg_title" "$dmg_path" "$dmg_source" "$layout" || return 1
+    else
+        # diskutil skips .DS_Store when importing a folder. Preserve it in
+        # an HFS+ image first, then compress that image in place.
+        ln -s /Applications "$dmg_source/Applications" || return 1
+        cp "$layout" "$dmg_source/.DS_Store" || return 1
+        hdiutil makehybrid -quiet -hfs -hfs-volume-name "$dmg_title" \
+            -hfs-openfolder "$dmg_source" -o "$dmg_path" "$dmg_source" || return 1
+        if diskutil image --help >/dev/null 2>&1; then
+            diskutil image create from --format UDZO "$dmg_path" "$dmg_path" || return 1
+        else
+            # Older macOS versions only provide image conversion in hdiutil.
+            mv "$dmg_path" "$dmg_source.raw.dmg" || return 1
+            hdiutil convert -quiet -format UDZO "$dmg_source.raw.dmg" -o "$dmg_path" || return 1
+            rm -f "$dmg_source.raw.dmg"
+        fi
+    fi
+    verify_installer_image "$dmg_path" "$dmg_title" "$layout" || return 1
+    log "Verified Finder layout and background for $dmg_title"
+    rm -rf "$dmg_source"
 }
 
 generate_installer_ds_store() {
@@ -112,10 +154,9 @@ generate_installer_ds_store() {
     fi
 
     rm -f "$dmg_path"
-    prepare_dmg_source "$app_source" "$dmg_source"
-    rm -f "$dmg_source/.DS_Store"
+    prepare_dmg_source "$app_source" "$dmg_source" || return 1
 
-    CREATE_DMG_ALLOW_APPLESCRIPT=true create_dmg_with_layout "$APP_NAME Layout" "$dmg_path" "$dmg_source" || {
+    create_dmg_with_layout "$APP_NAME Layout" "$dmg_path" "$dmg_source" || {
         rm -rf "$dmg_source"
         error "create-dmg failed while generating installer .DS_Store"
         return 1
@@ -123,24 +164,21 @@ generate_installer_ds_store() {
     rm -rf "$dmg_source"
 
     mount_dir="$(mktemp -d "${TMPDIR:-/tmp}/rabbit-ds-store.XXXXXX")"
-    diskutil image attach --mountPoint "$mount_dir" --nobrowse "$dmg_path" >/dev/null || {
-        rm -rf "$mount_dir"
+    hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "$dmg_path" || {
+        rmdir "$mount_dir"
         error "Failed to mount generated layout DMG"
         return 1
     }
 
     mounted_ds_store="$mount_dir/.DS_Store"
-    if [ ! -f "$mounted_ds_store" ]; then
-        diskutil eject "$mount_dir" >/dev/null 2>&1 || true
-        rm -rf "$mount_dir"
-        error "Generated layout DMG did not contain .DS_Store"
-        return 1
-    fi
-
-    mkdir -p "$(dirname "$INSTALLER_DS_STORE")"
-    cp "$mounted_ds_store" "$INSTALLER_DS_STORE"
-    diskutil eject "$mount_dir" >/dev/null
-    rm -rf "$mount_dir" "$dmg_path"
+    local layout="$BUILD_DIR/$suffix.DS_Store" status=0
+    stage_installer_ds_store "$mounted_ds_store" "$layout" "$APP_NAME Layout" || status=$?
+    diskutil eject "$mount_dir" >/dev/null || return 1
+    rmdir "$mount_dir" 2>/dev/null || true
+    rm -f "$dmg_path"
+    [ "$status" = 0 ] || return "$status"
+    mkdir -p "$(dirname "$INSTALLER_DS_STORE")" || return 1
+    cp "$layout" "$INSTALLER_DS_STORE" || return 1
     log "Installer .DS_Store regenerated at $INSTALLER_DS_STORE"
 }
 
@@ -153,7 +191,7 @@ create_dmg_command() {
     local original
     original="$(command -v create-dmg)"
 
-    if ! grep -q 'hdiutil_retry detach "${DEV_NAME}"' "$original"; then
+    if ! diskutil image --help >/dev/null 2>&1 || ! grep -q 'hdiutil_retry detach "${DEV_NAME}"' "$original"; then
         printf '%s\n' "$original"
         return 0
     fi
@@ -459,33 +497,8 @@ EOF
     
     # Step 4: Create DMG
     info "Creating DMG for $display_name..."
+    create_installer_image "$export_path/$APP_NAME.app" "$dmg_path" "$suffix" || return 1
 
-    if compatible_create_dmg_available; then
-        local dmg_title="$APP_NAME $VERSION"
-        [ "$suffix" != "Universal" ] && dmg_title="$APP_NAME-$suffix"
-        local dmg_source="$BUILD_DIR/dmg-source-$suffix"
-        prepare_dmg_source "$export_path/$APP_NAME.app" "$dmg_source"
-        create_dmg_with_layout "$dmg_title" "$dmg_path" "$dmg_source" || {
-            error "create-dmg failed"; return 1
-        }
-        rm -rf "$dmg_source"
-    else
-        # Fallback to diskutil
-        local dmg_dir="$BUILD_DIR/dmg-$suffix"
-        mkdir -p "$dmg_dir"
-        cp -R "$export_path/$APP_NAME.app" "$dmg_dir/"
-        ln -s /Applications "$dmg_dir/Applications"
-        stage_installer_ds_store "$dmg_dir"
-        rm -f "$dmg_path"
-        diskutil image create from \
-            --volumeName "$APP_NAME $VERSION" \
-            --format UDZO \
-            "$dmg_dir" "$dmg_path"
-        rm -rf "$dmg_dir"
-    fi
-
-    [ -f "$dmg_path" ] || { error "DMG creation failed!"; return 1; }
-    
     # Step 5: Sign DMG if we have Developer ID
     if [ -n "$DEVELOPER_ID" ] && [ "$DEVELOPER_ID" != "-" ]; then
         info "Signing DMG..."
@@ -563,32 +576,7 @@ for key in ("app-sandbox", "files.user-selected.read-write", "files.bookmarks.ap
     fi
 
     info "Creating unsigned local DMG for $display_name..."
-    if compatible_create_dmg_available; then
-        local dmg_title="$APP_NAME $VERSION Local"
-        [ "$suffix" != "Universal" ] && dmg_title="$APP_NAME-$suffix Local"
-        local dmg_source="$BUILD_DIR/dmg-source-$suffix-local"
-        prepare_dmg_source "$export_path/$APP_NAME.app" "$dmg_source"
-        create_dmg_with_layout "$dmg_title" "$dmg_path" "$dmg_source" || {
-            error "create-dmg failed"
-            return 1
-        }
-        rm -rf "$dmg_source"
-    else
-        local dmg_dir="$BUILD_DIR/dmg-$suffix"
-        rm -rf "$dmg_dir"
-        mkdir -p "$dmg_dir"
-        cp -R "$export_path/$APP_NAME.app" "$dmg_dir/"
-        ln -s /Applications "$dmg_dir/Applications"
-        stage_installer_ds_store "$dmg_dir"
-        rm -f "$dmg_path"
-        diskutil image create from \
-            --volumeName "$APP_NAME $VERSION Local" \
-            --format UDZO \
-            "$dmg_dir" "$dmg_path"
-        rm -rf "$dmg_dir"
-    fi
-
-    [ -f "$dmg_path" ] || { error "DMG creation failed!"; return 1; }
+    create_installer_image "$export_path/$APP_NAME.app" "$dmg_path" "$suffix" " Local" || return 1
 
     (cd "$BUILD_DIR" && shasum -a 256 "$(basename "$dmg_path")" > "$(basename "$dmg_path").sha256")
 

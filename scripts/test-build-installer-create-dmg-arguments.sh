@@ -39,28 +39,13 @@ if ! rg -n 'INSTALLER_DS_STORE="\$\{RABBIT_INSTALLER_DS_STORE:-\$SCRIPT_DIR/asse
     exit 1
 fi
 
-if ! rg -n 'stage_installer_ds_store "\$dmg_source"' "$script" >/dev/null; then
-    printf 'build-installer must stage the fixed installer .DS_Store in create-dmg source folders.\n' >&2
-    exit 1
-fi
-
-if ! rg -n 'cp "\$INSTALLER_DS_STORE" "\$target_dir/\.DS_Store"' "$script" >/dev/null; then
-    printf 'build-installer must copy the fixed installer .DS_Store to the DMG root.\n' >&2
-    exit 1
-fi
-
-if ! rg -n -- '--add-file "\.DS_Store" "\$INSTALLER_DS_STORE" 0 0' "$script" >/dev/null; then
+if ! rg -n -- '--add-file "\.DS_Store" "\$layout" 0 0 --skip-jenkins' "$script" >/dev/null; then
     printf 'build-installer must pass the fixed installer .DS_Store through create-dmg --add-file so create-dmg does not delete it from the source folder.\n' >&2
     exit 1
 fi
 
 if [ ! -f "scripts/assets/installer.DS_Store" ]; then
     printf 'repository must include scripts/assets/installer.DS_Store for deterministic DMG layout.\n' >&2
-    exit 1
-fi
-
-if rg -n 'ln -s /Applications "\$dmg_source/Applications"' "$script" >/dev/null; then
-    printf 'build-installer must let create-dmg --app-drop-link create the Applications link instead of pre-staging it.\n' >&2
     exit 1
 fi
 
@@ -94,7 +79,7 @@ if rg -n 'if \[ "\$\{CI:-false\}" = true \]; then' "$script" >/dev/null; then
     exit 1
 fi
 
-if ! rg -n 'create_dmg_with_layout "\$dmg_title" "\$dmg_path" "\$dmg_source"' "$script" >/dev/null; then
+if ! rg -n 'create_dmg_with_layout "\$dmg_title" "\$dmg_path" "\$dmg_source" "\$layout"' "$script" >/dev/null; then
     printf 'build-installer must call create-dmg through the layout helper with output .dmg path and staged source folder.\n' >&2
     exit 1
 fi
@@ -119,8 +104,8 @@ if ! rg -n 'generate_installer_ds_store\(\)' "$script" >/dev/null; then
     exit 1
 fi
 
-if ! rg -n 'cp "\$mounted_ds_store" "\$INSTALLER_DS_STORE"' "$script" >/dev/null; then
-    printf 'build-installer regeneration must copy the mounted DMG .DS_Store into the repository asset.\n' >&2
+if ! rg -n 'stage_installer_ds_store "\$mounted_ds_store" "\$layout"' "$script" >/dev/null; then
+    printf 'build-installer regeneration must remove temporary mount references from the generated Finder layout.\n' >&2
     exit 1
 fi
 
@@ -134,4 +119,82 @@ if rg -n '^[[:space:]]+create-dmg ' "$script" | rg -v 'create-dmg --help' >/dev/
     exit 1
 fi
 
-printf 'build-installer create-dmg argument checks passed\n'
+# Check the actual Finder records, not just the create-dmg command line.
+unset RABBIT_INSTALLER_BACKGROUND RABBIT_INSTALLER_DS_STORE
+source "$script"
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+app="$BUILD_DIR/Rabbit.app"
+mkdir -p "$app/Contents"
+touch "$app/Contents/fixture"
+prepare_dmg_source "$app" "$BUILD_DIR/source"
+cmp "$INSTALLER_BACKGROUND" "$BUILD_DIR/source/.background/install.svg"
+[ ! -e "$BUILD_DIR/source/Applications" ]
+
+for title in 'Rabbit 3.2.1 Local' 'Rabbit 65534.65534.65534 Local' 'Rabbit 4.0.12' 'Rabbit-Intel' 'Rabbit-AppleSilicon Local'; do
+    stage_installer_ds_store "$INSTALLER_DS_STORE" "$BUILD_DIR/layout" "$title"
+    python3 - "$BUILD_DIR/layout" "$title" <<'PY'
+from pathlib import Path
+import plistlib
+import struct
+import sys
+
+data = Path(sys.argv[1]).read_bytes()
+title = sys.argv[2]
+
+def number(offset):
+    return struct.unpack_from(">I", data, offset)[0]
+
+def block(index):
+    return 4 + (number(4 + number(8) + 8 + 4 * index) & ~31)
+
+header = block(number(data.index(b"\x04DSDB") + 5))
+root = block(number(header))
+assert struct.unpack_from(">3I", data, header + 4) == (0, 5, 1), "invalid Finder tree depth or counts"
+assert struct.unpack_from(">II", data, root) == (0, 5)
+leaf = data[root + 8:root + number(header + 16)]
+
+def blob(name, key):
+    marker = name.encode("utf-16be") + key + b"blob"
+    start = leaf.index(marker) + len(marker)
+    size, = struct.unpack_from(">I", leaf, start)
+    return leaf[start + 4:start + 4 + size]
+
+assert plistlib.loads(blob(".", b"bwsp"))["WindowBounds"].endswith("{660, 400}}")
+icons = plistlib.loads(blob(".", b"icvp"))
+assert (icons["iconSize"], icons["arrangeBy"], icons["backgroundType"]) == (128, "none", 2)
+assert struct.unpack_from(">II", blob("Rabbit.app", b"Iloc")) == (165, 180)
+assert struct.unpack_from(">II", blob("Applications", b"Iloc")) == (495, 180)
+alias = icons["backgroundImageAlias"]
+assert struct.unpack_from(">H", alias, 4)[0] == len(alias)
+assert title.encode("utf-16be") in alias and b"/Volumes/" + title.encode() in alias
+assert b"/.background/install.svg" in alias and b"Rabbit Layout" not in alias
+assert b"pBBkblob" not in data and b"pBB0blob" not in data
+# Reproduce the original failure: a single leaf incorrectly marked as a branch.
+bad = bytearray(data)
+struct.pack_into(">I", bad, header + 4, 1)
+Path(sys.argv[1] + ".bad").write_bytes(bad)
+PY
+done
+
+if stage_installer_ds_store "$BUILD_DIR/layout.bad" "$BUILD_DIR/invalid" "$title" 2>/dev/null ||
+    INSTALLER_BACKGROUND="$BUILD_DIR/missing" prepare_dmg_source "$app" "$BUILD_DIR/source" 2>/dev/null; then
+    printf 'A damaged Finder layout or missing background must fail packaging.\n' >&2
+    exit 1
+fi
+
+# Optional macOS smoke test with an empty fixture app. No Xcode build or Finder UI.
+if [ "${1:-}" = --integration ]; then
+    VERSION=3.2.1
+    if compatible_create_dmg_available; then
+        create_installer_image "$app" "$BUILD_DIR/primary.dmg" Universal " Local"
+    fi
+    compatible_create_dmg_available() { return 1; }
+    create_installer_image "$app" "$BUILD_DIR/fallback.dmg" AppleSilicon " Local"
+    if verify_installer_image "$BUILD_DIR/fallback.dmg" "Rabbit-AppleSilicon Local" "$BUILD_DIR/layout.bad" 2>/dev/null; then
+        printf 'Verification accepted an unexpected layout in the disk image.\n' >&2
+        exit 1
+    fi
+fi
+
+printf 'Installer argument and Finder layout checks passed\n'

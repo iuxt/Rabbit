@@ -171,6 +171,8 @@ xcodebuild -project Rabbit.xcodeproj -scheme Rabbit -configuration Debug build
 
 `./build.sh --dmg` 将本机架构的未签名 DMG 和 SHA256 校验文件写入 `build/installers/`。GitHub Actions 使用 `./build.sh --dmg --universal` 生成通用版 Release 安装包。可用 `--arm-only`、`--intel-only` 指定单一架构，或用 `--output-dir <目录>` 指定安装包位置。
 
+打包脚本按实际卷名生成 Finder 布局，并只读挂载 DMG 核对背景图、布局文件和“应用程序”链接。校验失败会中止打包。修改安装窗口后，可运行 `scripts/test-build-installer-create-dmg-arguments.sh --integration`，用临时测试镜像验证打包流程。
+
 ### 版本
 
 根目录 [VERSION](VERSION) 是唯一版本来源。使用 `./scripts/version.py get` 查看，使用 `check` 校验 Xcode、Swift 和 Hugo 的同步值。用 `bump-patch`、`bump-minor` 或 `bump-major` 递增版本，也可以编辑 `VERSION` 后运行 `./scripts/version.py sync`。
