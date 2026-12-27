@@ -8,7 +8,7 @@ struct AMLLTTMLCandidate: Identifiable, Equatable, Sendable {
 }
 
 /// AMLL's public lyric API. Requests happen only from manual search/save or the
-/// existing opt-in automatic lyric downloader, and contain no audio data.
+/// automatic lyric downloader, and contain no audio data.
 enum AMLLTTMLService {
     private static let baseURL = "https://api.amll.dev/v1/lyrics/"
     private static let maximumResponseBytes = 2_000_000

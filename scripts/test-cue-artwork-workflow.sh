@@ -26,7 +26,7 @@ struct LyricsMatchQuery {
 }
 @MainActor final class LyricsDownloadSettings: ObservableObject {
     static let shared = LyricsDownloadSettings()
-    @Published var automaticallyDownloadArtwork = false
+    @Published var automaticallyDownloadArtwork = true
     @Published var artworkSource: OnlineTagProvider = .netease
 }
 struct Track {
@@ -114,13 +114,15 @@ actor Images: OnlineArtworkServing {
         let first = Track(url: a, title: "First", cueSegment: CueTrackSegment(sheetPath: cue.path, sourcePath: a.path, number: 1, start: 0, end: 120, albumSourcePath: a.path))
         let second = Track(url: b, title: "Second", cueSegment: CueTrackSegment(sheetPath: cue.path, sourcePath: b.path, number: 2, start: 0, end: 120, albumSourcePath: a.path))
         let settings = LyricsDownloadSettings(), search = Search(), images = Images()
+        settings.automaticallyDownloadArtwork = false
         let playback = AppCoordinator.shared!.playbackManager
         let automatic = AutomaticArtworkDownloader(settings: settings, search: search, service: images)
         automatic.connect(playbackManager: playback)
         playback.wantsPlaybackActive = true
         playback.currentTrack = first; playback.isPlaying = true
         pump()
-        precondition(await search.count == 0, "Artwork opt-in stays off by default")
+        try await Task.sleep(nanoseconds: 600_000_000)
+        precondition(await search.count == 0, "Disabling artwork downloads must prevent searches")
         settings.automaticallyDownloadArtwork = true
         await wait { await images.count == 1 }
         playback.currentTrack = second
@@ -224,7 +226,7 @@ actor Images: OnlineArtworkServing {
         await tagImages.resume()
         await wait { await tagImages.cancelledDownloads == 2 }
         precondition(!FileManager.default.fileExists(atPath: sub.appendingPathComponent("Album.jpg").path))
-        print("CUE artwork workflows: opt-in, loading transitions, cancellation, multi-file notifications and manual replacement passed")
+        print("CUE artwork workflows: download toggle, loading transitions, cancellation, multi-file notifications and manual replacement passed")
     }
 }
 SWIFT

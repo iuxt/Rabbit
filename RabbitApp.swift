@@ -14,7 +14,7 @@ struct RabbitApp: App {
     }
     
     @AppStorage("showFoldersTab")
-    private var showFoldersTab = false
+    private var showFoldersTab = true
     
     @AppStorage("closeToMenubar")
     private var closeToMenubar = true

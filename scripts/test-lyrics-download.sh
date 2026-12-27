@@ -267,16 +267,21 @@ actor FakeWriter: DownloadedLyricsWriting {
         do { _ = try await cancelled.value; fatalError("Cancelled write succeeded") } catch {}
         expect(!FileManager.default.fileExists(atPath: url.path), "Cancellation must not create lyrics")
 
-        let defaults = UserDefaults(suiteName: "rabbit.lyrics.test.\(UUID())")!
+        let suite = "rabbit.lyrics.test.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
         let settings = LyricsDownloadSettings(defaults: defaults)
-        expect(!settings.automaticallyDownload, "Automatic download is opt-in")
-        expect(!settings.automaticallyDownloadArtwork, "Artwork has its own opt-in")
-        defaults.set(true, forKey: "lyricsAutoDownload")
-        expect(!LyricsDownloadSettings(defaults: defaults).automaticallyDownloadArtwork,
-               "Upgrading a lyrics opt-in must not authorize artwork downloads")
-        settings.automaticallyDownloadArtwork = true
-        expect(LyricsDownloadSettings(defaults: defaults).automaticallyDownloadArtwork,
-               "Artwork opt-in must persist independently")
+        expect(settings.automaticallyDownload, "Automatic lyrics downloads default to on")
+        expect(settings.automaticallyDownloadArtwork, "Automatic artwork downloads default to on")
+        settings.automaticallyDownload = false
+        let lyricsOff = LyricsDownloadSettings(defaults: defaults)
+        expect(!lyricsOff.automaticallyDownload && lyricsOff.automaticallyDownloadArtwork,
+               "Disabling lyrics must persist without changing the artwork default")
+        settings.automaticallyDownloadArtwork = false
+        settings.automaticallyDownload = true
+        let artworkOff = LyricsDownloadSettings(defaults: defaults)
+        expect(artworkOff.automaticallyDownload && !artworkOff.automaticallyDownloadArtwork,
+               "Re-enabling lyrics must leave artwork disabled")
         expect(settings.artworkSource == .netease, "Artwork source defaults to NetEase")
         settings.artworkSource = .qqMusic
         let restoredSettings = LyricsDownloadSettings(defaults: defaults)
@@ -375,8 +380,10 @@ actor FakeWriter: DownloadedLyricsWriting {
         expect(await fakeWriter.writes == 2, "Changing selection must cancel the pending save")
 
         let autoService = FakeService(), autoWriter = FakeWriter()
+        settings.automaticallyDownload = false
         let automatic = AutomaticLyricsDownloader(settings: settings, service: autoService, writer: autoWriter, loadLocal: { _ in false }, didSave: { _ in })
         automatic.update(track: track, isPlaying: true)
+        try await Task.sleep(nanoseconds: 600_000_000)
         expect(await autoService.searches == 0, "Disabled automatic download must not contact the network")
         settings.automaticallyDownload = true
         automatic.update(track: track, isPlaying: true)

@@ -67,7 +67,7 @@ struct ImmersiveView: View {
     private var immersiveLyricsFontSize = 20.0
 
     @AppStorage(immersivePanelStateKey)
-    private var panel: ImmersivePanel = .none
+    private var panel: ImmersivePanel = .lyrics
     @State private var cachedArtwork: NSImage?
     @State private var currentTrackId: UUID?
     @State private var gradientColors: [Color] = []

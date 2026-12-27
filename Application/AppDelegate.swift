@@ -385,10 +385,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let defaults: [String: Any] = [
             "closeToMenubar": true,
             "startAtLogin": false,
-            "hideDuplicateTracks": true,
+            "hideDuplicateTracks": false,
             "autoScanInterval": "every60Minutes",
             "colorMode": "Auto",
-            "showFoldersTab": false,
+            "showFoldersTab": true,
             "showTrackTechnicalInfo": true,
             "tintPlaybackControls": true,
             "tintNowPlayingBackground": true,

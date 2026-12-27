@@ -10,7 +10,7 @@ struct GeneralTabView: View {
     private var closeToMenubar = true
     
     @AppStorage("hideDuplicateTracks")
-    private var hideDuplicateTracks: Bool = true
+    private var hideDuplicateTracks: Bool = false
     
     @AppStorage(MediaBackend.userDefaultsKey)
     private var useModernPlaybackEngine = true

@@ -66,7 +66,7 @@ struct ContentView: View {
     @EnvironmentObject private var localizationSettings: LocalizationSettings
         
     @AppStorage("showFoldersTab")
-    private var showFoldersTab = false
+    private var showFoldersTab = true
     @AppStorage("useArtworkColors")
     private var useArtworkColors = true
     @AppStorage("tintNowPlayingBackground")

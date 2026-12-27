@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// Runs beside the opt-in automatic lyrics lookup and after an explicit online tag save.
+/// Runs alongside automatic lyrics lookup and after an explicit online tag save.
 @MainActor
 final class AutomaticArtworkDownloader {
     private let settings: LyricsDownloadSettings
@@ -117,7 +117,7 @@ final class AutomaticArtworkDownloader {
     }
 
     /// The user chose this provider result and then saved its tags to the audio file.
-    /// Requires the independent artwork opt-in, but does not depend on playback.
+    /// Respects the artwork download setting even when playback is stopped.
     func downloadAfterTagSave(_ candidate: OnlineTagCandidate, audioURL: URL,
                               album: String, playbackManager: PlaybackManager) {
         guard settings.automaticallyDownloadArtwork else { return }

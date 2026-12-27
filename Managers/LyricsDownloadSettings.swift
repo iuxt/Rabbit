@@ -47,9 +47,8 @@ final class LyricsDownloadSettings: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        automaticallyDownload = defaults.bool(forKey: "lyricsAutoDownload")
-        // Do not extend an existing lyrics-only permission to artwork downloads.
-        automaticallyDownloadArtwork = defaults.bool(forKey: "artworkAutoDownload")
+        automaticallyDownload = defaults.object(forKey: "lyricsAutoDownload") as? Bool ?? true
+        automaticallyDownloadArtwork = defaults.object(forKey: "artworkAutoDownload") as? Bool ?? true
         source = LyricsSearchSource(rawValue: defaults.string(forKey: "lyricsDownloadSource") ?? "") ?? .amll
         includeTranslation = defaults.object(forKey: "lyricsDownloadTranslation") as? Bool ?? true
         artworkSource = OnlineTagProvider(rawValue: defaults.string(forKey: "artworkDownloadSource") ?? "") ?? .netease

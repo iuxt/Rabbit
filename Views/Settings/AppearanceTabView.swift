@@ -9,7 +9,7 @@ struct AppearanceTabView: View {
     private var colorMode: ColorMode = .auto
 
     @AppStorage("showFoldersTab")
-    private var showFoldersTab = false
+    private var showFoldersTab = true
 
     @AppStorage("showTrackTechnicalInfo")
     private var showTrackTechnicalInfo = true
