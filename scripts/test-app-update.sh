@@ -33,6 +33,49 @@ mv release-notes.md initial.md
 bash prepare.sh
 cmp initial.md release-notes.md
 
+# Exercise the release step in a disposable workspace without using a real keychain.
+(
+    mkdir signing
+    cd signing
+    export RUNNER_TEMP="$PWD"
+    ruby -ryaml -e '
+      steps = YAML.load_file(ARGV[0]).fetch("jobs").fetch("build-and-release").fetch("steps")
+      puts steps.find { |step| step["id"] == "build" }.fetch("run")
+    ' "$root/.github/workflows/release.yml" > build-step.sh
+    cat > build.sh <<'SH'
+#!/bin/bash
+set -eu
+[[ "$*" == "--dmg --universal --development-signed" ]]
+[[ -z "${P12_BASE64:-}${P12_PASSWORD:-}" ]]
+[[ -f "$(cat search-list)" && ! -f "$(dirname "$(cat search-list)")/identity.p12" ]]
+touch built
+SH
+    chmod +x build.sh
+    cat > run-step.sh <<'SH'
+security() {
+    case "$1" in
+        list-keychains)
+            if [[ "$#" == 3 ]]; then echo '    "original keychain"'; else echo "$5" > search-list; fi ;;
+        create-keychain) touch "${!#}" ;;
+        import) [[ "$(cat "$2")" == fixture && "$P12_PASSWORD" == correct ]] ;;
+        delete-keychain) rm "$2" ;;
+        unlock-keychain|set-keychain-settings|set-key-partition-list) ;;
+        *) return 1 ;;
+    esac
+}
+source ./build-step.sh
+SH
+    unset P12_BASE64 P12_PASSWORD
+    if bash run-step.sh 2>/dev/null; then exit 1; fi
+    export P12_BASE64="$(printf fixture | base64)"
+    if P12_PASSWORD=wrong bash run-step.sh; then exit 1; fi
+    [[ ! -f built && "$(cat search-list)" == "original keychain" ]]
+    P12_PASSWORD=correct bash run-step.sh
+    [[ -f built && "$(cat search-list)" == "original keychain" ]]
+    [[ -z "$(find . -name 'rabbit-sign.*' -print)" ]]
+    echo 'Release certificate import and cleanup checks passed (mock keychain)'
+)
+
 if [[ " $* " == *" --signing "* ]]; then
     # Exercise the actual CI step with a throwaway key and a dummy archive.
     mkdir -p Configuration

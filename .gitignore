@@ -29,6 +29,8 @@ DerivedData/
 *.ipa
 *.dSYM.zip
 *.dSYM
+*.p12
+*.pfx
 
 ## Playgrounds
 timeline.xctimeline

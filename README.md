@@ -119,7 +119,7 @@ AMLL 歌词保留为同名 `.ttml`，网易云音乐和 QQ 音乐歌词保存为
 
 从没有一键更新功能的旧版升级时，需要先手动安装一次。调试版、缺少签名更新清单的发布版本仍可通过浏览器下载 DMG。
 
-Sparkle 签名仅用于验证更新。当前发布的应用使用临时签名，未经 Apple 公证，首次打开可能触发 macOS 安全提示，请留意对应版本的发布说明。
+Sparkle 签名仅用于验证更新。新版发布流程使用 Apple Development 开发证书签署应用和 DMG，未经 Apple 公证，macOS 仍可能阻止打开。首次从临时签名版升级时，可能需要重新授权。具体签名方式请查看对应版本的发布说明。
 
 如果提示“Rabbit 已损坏，无法打开”或无法验证开发者，请先将应用拖入“应用程序”目录，确认下载来源可信后，在“终端”中运行：
 
@@ -161,7 +161,9 @@ Rabbit 正式版的沙盒标识为 `iuxt.Rabbit`，开发版为 `iuxt.Rabbit.deb
 xcodebuild -project Rabbit.xcodeproj -scheme Rabbit -configuration Debug build
 ```
 
-使用仓库根目录的 [build.sh](build.sh) 构建并安装客户端：
+### 本地构建与安装
+
+使用仓库根目录的 [build.sh](build.sh) 构建并安装 Release 版客户端（`iuxt.Rabbit`）：
 
 ```bash
 ./build.sh
@@ -169,9 +171,36 @@ xcodebuild -project Rabbit.xcodeproj -scheme Rabbit -configuration Debug build
 
 构建成功后，脚本正常退出正在运行的 Rabbit，将新 App 安装到 `/Applications/Rabbit.app`，清除 `com.apple.quarantine` 属性并启动。应用未能退出时会保留旧版本。可用 `--install-dir <目录>` 更改安装位置，或用 `--no-install` 仅构建 App。构建前会校验版本一致性，可用 `--no-check` 跳过。
 
-`./build.sh --dmg` 将本机架构的未签名 DMG 和 SHA256 校验文件写入 `build/installers/`。GitHub Actions 使用 `./build.sh --dmg --universal` 生成通用版 Release 安装包。可用 `--arm-only`、`--intel-only` 指定单一架构，或用 `--output-dir <目录>` 指定安装包位置。
+本地构建默认使用钥匙串中唯一有效的 Apple Development 签名身份，无需公证。没有有效身份时，请先在 Xcode 的账户设置中创建开发证书。存在多个身份时，必须用 `MACOS_SIGN_IDENTITY` 指定完整名称或 SHA-1 指纹。同名证书请用指纹区分。脚本会优先使用指定的身份，找不到匹配项时停止构建。
+
+```bash
+security find-identity -v -p codesigning
+MACOS_SIGN_IDENTITY='<上面列出的完整名称或 SHA-1 指纹>' ./build.sh
+MACOS_SIGN_IDENTITY=- ./build.sh --no-install  # 显式使用 Ad Hoc 临时签名
+```
+
+脚本会在安装前验证整个应用的签名，输出签名详情和指定要求（Designated Requirement，DR）。已有安装时会检查新版是否满足旧版的 DR，`--no-install` 则与同架构上一次构建的产物比较。开发签名使用证书和应用标识来识别 Rabbit。首次从 Ad Hoc 切换或更换签名身份时，macOS 可能要求重新授权。后续请保持签名身份一致，Ad Hoc 的 DR 会随代码哈希变化。
+
+### DMG 打包
+
+`./build.sh --dmg` 将本机架构的未签名 DMG 和 SHA256 校验文件写入 `build/installers/`。可用 `--arm-only`、`--intel-only` 指定单一架构，或用 `--output-dir <目录>` 指定安装包位置。
+
+`./build.sh --dmg --universal --development-signed` 使用与本地构建相同的 Apple Development 身份签署通用版应用和 DMG，禁止回退到 Ad Hoc。此选项与 Developer ID 签名和公证选项 `--signed`、`--bypass-notary` 互斥。
 
 打包脚本按实际卷名生成 Finder 布局，并只读挂载 DMG 核对背景图、布局文件和“应用程序”链接。校验失败会中止打包。修改安装窗口后，可运行 `scripts/test-build-installer-create-dmg-arguments.sh --integration`，用临时测试镜像验证打包流程。
+
+### GitHub Actions 发布签名
+
+[Release 工作流](.github/workflows/release.yml) 在 GitHub 托管的 macOS 运行器上执行上述开发签名打包命令。请在仓库的 **Settings → Secrets and variables → Actions → Repository secrets** 中配置以下两项。
+
+| Secret | 内容 |
+| --- | --- |
+| `RABBIT_APPLE_DEVELOPMENT_P12_BASE64` | 只包含本地所选 Apple Development 签名身份（证书及对应私钥）的加密 P12 文件的 Base64 内容 |
+| `RABBIT_APPLE_DEVELOPMENT_P12_PASSWORD` | 该 P12 的导入密码 |
+
+可用 `base64 -i /path/to/identity.p12 | pbcopy` 复制 Base64 内容。不要将 P12、Base64 内容或密码写入仓库。发布产物的签名会公开证书中的身份信息。Apple Development 用于开发测试，对外正式分发应使用 Developer ID 和公证。
+
+工作流只在构建步骤中使用临时钥匙串。缺少 Secret、导入失败、未找到唯一有效开发身份或验签失败都会中止发布。DMG 签名完成后才计算 SHA256 并执行独立的 Sparkle 签名。
 
 ### 版本
 

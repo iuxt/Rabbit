@@ -17,6 +17,35 @@ export MOCK_EVENTS="$tmpdir/app-events"
 export MOCK_RUNNING="$tmpdir/app-running"
 export MOCK_QUIT_DELAY="$tmpdir/quit-delay"
 export PATH="$tmpdir/bin:$PATH"
+unset MACOS_SIGN_IDENTITY
+export MOCK_IDENTITIES="$tmpdir/identities"
+export MOCK_CODESIGN="$tmpdir/codesign"
+first_hash="$(printf '%040X' 1)"
+second_hash="$(printf '%040X' 2)"
+printf '  1) %s "Apple Development: First User"\n' "$first_hash" > "$MOCK_IDENTITIES"
+
+cat > "$tmpdir/bin/security" <<'SH'
+#!/bin/bash
+[ "$*" = 'find-identity -v -p codesigning' ] || exit 58
+cat "$MOCK_IDENTITIES"
+SH
+
+cat > "$tmpdir/bin/codesign" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$MOCK_CODESIGN"
+case "$1" in
+    --verify) [ "${MOCK_VERIFY_FAIL:-false}" = false ] ;;
+    -dv) printf 'Identifier=iuxt.Rabbit\n' >&2 ;;
+    -dr)
+        if [ "${MOCK_HASH_DR:-false}" = true ] || [ "${MACOS_SIGN_IDENTITY:-}" = - ]; then
+            printf '# designated => cdhash H"1234"\n'
+        else
+            printf 'designated => identifier "iuxt.Rabbit" and anchor apple generic\n'
+        fi ;;
+    --force) [ "${MOCK_SIGN_FAIL:-false}" = false ] ;;
+    *) exit 59 ;;
+esac
+SH
 
 cat > "$tmpdir/bin/xcodebuild" <<'SH'
 #!/bin/bash
@@ -30,6 +59,9 @@ while [ "$#" -gt 0 ]; do
 done
 app="$derived_data/Build/Products/Release/Rabbit.app"
 mkdir -p "$app/Contents/MacOS"
+sparkle="$app/Contents/Frameworks/Sparkle.framework/Versions/Current"
+mkdir -p "$sparkle"/XPCServices/{Downloader,Installer}.xpc "$sparkle/Updater.app"
+touch "$sparkle/Autoupdate"
 printf '#!/bin/bash\nexit 0\n' > "$app/Contents/MacOS/Rabbit"
 chmod +x "$app/Contents/MacOS/Rabbit"
 printf 'new version\n' > "$app/version"
@@ -123,6 +155,7 @@ target="$tmpdir/Applications/Rabbit.app"
 export MOCK_INSTALL_TARGET="$target"
 run_build() {
     : > "$MOCK_EVENTS"
+    : > "$MOCK_CODESIGN"
     # Call from outside the repository, with spaces in both project and install paths.
     (cd "$tmpdir" && /bin/bash "$fixture/build.sh" --install-dir "$tmpdir/Applications" "$@") > "$tmpdir/output" 2>&1
 }
@@ -154,13 +187,42 @@ run_build
 [ ! -f "$target/obsolete-file" ] || fail "Replacement retained files from the old app"
 rg -Fx "ARCHS=$(uname -m)" "$MOCK_ARGS" >/dev/null || fail "Default architecture must match this Mac"
 rg -Fx 'MARKETING_VERSION=1.2.3' "$MOCK_ARGS" >/dev/null || fail "App version must come from VERSION"
-rg -Fx 'CODE_SIGN_IDENTITY=-' "$MOCK_ARGS" >/dev/null || fail "Local builds need ad-hoc signing for sandbox entitlements"
-rg -Fx 'RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES' "$MOCK_ARGS" >/dev/null ||
-    fail "Ad-hoc builds must be able to load the embedded audio frameworks without a Team ID"
+rg -Fx "CODE_SIGN_IDENTITY=$first_hash" "$MOCK_ARGS" >/dev/null || fail "Single development identity was not selected"
+for args in '--verify --deep --strict --verbose=2' '-dv --verbose=4' '-dr -'; do
+    rg -F -- "$args " "$MOCK_CODESIGN" >/dev/null || fail "Missing codesign $args"
+done
+signed="$(grep '^--force ' "$MOCK_CODESIGN" | sed 's|.*/||')"
+[ "$signed" = $'Downloader.xpc\nInstaller.xpc\nAutoupdate\nUpdater.app\nSparkle.framework\nRabbit.app' ] ||
+    fail "Sparkle helpers must be signed before their framework and the app"
+if rg '^--force .*--deep' "$MOCK_CODESIGN" >/dev/null; then fail "Recursive signing is not allowed"; fi
 assert_no_staging
 [ "$(cat "$MOCK_EVENTS")" = $'quit\nbackup\nreplace\nquarantine\nlaunch' ] || fail "Expected quit → replace → clear quarantine → launch order"
 
 seed_old_app
+printf '  2) %s "Apple Development: Second User"\n' "$second_hash" >> "$MOCK_IDENTITIES"
+if run_build; then fail "Ambiguous identity was accepted"; fi
+rg -F MACOS_SIGN_IDENTITY "$tmpdir/output" >/dev/null || fail "Missing identity selection hint"
+MACOS_SIGN_IDENTITY="Apple Development: Second User" run_build --no-install
+rg -Fx "CODE_SIGN_IDENTITY=$second_hash" "$MOCK_ARGS" >/dev/null || fail "Explicit name was ignored"
+rg -F -- '--verify -R=identifier "iuxt.Rabbit" and anchor apple generic' "$MOCK_CODESIGN" >/dev/null ||
+    fail "Rebuild did not test the prior app's designated requirement"
+MACOS_SIGN_IDENTITY="$first_hash" run_build --no-install
+rg -Fx "CODE_SIGN_IDENTITY=$first_hash" "$MOCK_ARGS" >/dev/null || fail "Explicit hash was ignored"
+if MACOS_SIGN_IDENTITY=unknown run_build; then fail "Unknown signing identity was accepted"; fi
+printf '  1) %s "Developer ID Application: Other User"\n' "$second_hash" > "$MOCK_IDENTITIES"
+if run_build; then fail "Missing development identity was accepted"; fi
+rg -F 'No valid Apple Development' "$tmpdir/output" >/dev/null || fail "Missing certificate error"
+MACOS_SIGN_IDENTITY=- run_build --no-install
+rg -Fx 'CODE_SIGN_IDENTITY=-' "$MOCK_ARGS" >/dev/null || fail "Explicit Ad Hoc signing was ignored"
+rg -Fx 'RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES' "$MOCK_ARGS" >/dev/null ||
+    fail "Ad-hoc builds must be able to load the embedded audio frameworks without a Team ID"
+printf '  2) %s "Apple Development: First User"\n' "$first_hash" >> "$MOCK_IDENTITIES"
+if MOCK_SIGN_FAIL=true run_build; then fail "Failed signing was ignored"; fi
+if MOCK_VERIFY_FAIL=true run_build; then fail "Failed signature verification was ignored"; fi
+if MOCK_HASH_DR=true run_build; then fail "Development build accepted a cdhash-only DR"; fi
+assert_old_app
+[ -f "$MOCK_RUNNING" ] && [ ! -s "$MOCK_EVENTS" ] || fail "Signing failure affected the running app"
+
 MOCK_DELAY_QUIT=true run_build
 [ "$(cat "$MOCK_EVENTS")" = $'quit\nstopped\nbackup\nreplace\nquarantine\nlaunch' ] || fail "Replacement did not wait for shutdown"
 assert_no_staging

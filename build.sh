@@ -14,6 +14,7 @@ MODE=install
 INSTALL_DIR=""
 OUTPUT_DIR=""
 LOCAL_PACKAGE=true
+DEVELOPMENT_SIGNED=false
 BYPASS_NOTARY=true
 GENERATE_DS_STORE=false
 
@@ -34,10 +35,14 @@ Build and install Rabbit in /Applications, then launch the new app.
   --install            Build, install, and launch the app (default)
   --no-install         Build the app bundle only
   --install-dir <path> Install to another directory (default: /Applications)
+  --development-signed Sign the app and DMG with Apple Development (requires --dmg)
   --signed             Sign and notarize the DMG (universal by default)
   --bypass-notary      Sign the DMG without notarizing it
   --generate-ds-store  Regenerate the installer window layout asset
   --help               Show this help
+
+Local app builds use the only valid Apple Development identity by default.
+Set MACOS_SIGN_IDENTITY to its full name or SHA-1 hash, or '-' for Ad Hoc.
 EOF
 }
 
@@ -63,6 +68,7 @@ while [ "$#" -gt 0 ]; do
         --dmg) MODE=package; shift ;;
         --install) MODE=install; shift ;;
         --no-install) MODE=app; shift ;;
+        --development-signed) DEVELOPMENT_SIGNED=true; shift ;;
         --signed) LOCAL_PACKAGE=false; BYPASS_NOTARY=false; shift ;;
         --bypass-notary) LOCAL_PACKAGE=false; BYPASS_NOTARY=true; shift ;;
         --generate-ds-store) GENERATE_DS_STORE=true; shift ;;
@@ -71,6 +77,11 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+if [ "$DEVELOPMENT_SIGNED" = true ]; then
+    [ "$MODE" = package ] && [ "$LOCAL_PACKAGE" = true ] && [ "$GENERATE_DS_STORE" = false ] ||
+        fail "--development-signed requires --dmg and cannot be combined with other signing or layout modes"
+    [ "${MACOS_SIGN_IDENTITY:-}" != - ] || fail "--development-signed requires an Apple Development identity"
+fi
 if [ "$MODE" != package ]; then
     [ -z "$OUTPUT_DIR" ] && [ "$LOCAL_PACKAGE" = true ] &&
         [ "$GENERATE_DS_STORE" = false ] && [ "$ARCH" != separate ] ||
@@ -98,19 +109,75 @@ case "$ARCH" in
     *) fail "Unsupported architecture: $ARCH" ;;
 esac
 
+select_local_identity() {
+    local requested="${MACOS_SIGN_IDENTITY:-}" identities line hash name selected=""
+    local pattern='^[[:space:]]*[0-9]+\)[[:space:]]+([[:xdigit:]]{40})[[:space:]]+"(Apple Development: [^"]+)"[[:space:]]*$'
+    if [ "$requested" = - ]; then
+        printf 'Warning: explicit Ad Hoc signing may reset privacy permissions on rebuild.\n' >&2
+        printf '%s\n' -
+        return
+    fi
+
+    identities="$(security find-identity -v -p codesigning)" || fail "Could not query signing identities in Keychain"
+    while IFS= read -r line; do
+        [[ "$line" =~ $pattern ]] || continue
+        hash="${BASH_REMATCH[1]}"
+        name="${BASH_REMATCH[2]}"
+        if [ -n "$requested" ] && [ "$requested" != "$name" ] && [ "$requested" != "$hash" ]; then
+            continue
+        fi
+        [ -z "$selected" ] || [ "$selected" = "$hash" ] ||
+            fail "Multiple Apple Development identities match. Set MACOS_SIGN_IDENTITY to a SHA-1 hash from 'security find-identity -v -p codesigning'."
+        selected="$hash"
+    done <<< "$identities"
+    if [ -z "$selected" ]; then
+        [ -z "$requested" ] || fail "MACOS_SIGN_IDENTITY does not match a valid Apple Development identity. Check 'security find-identity -v -p codesigning'."
+        fail "No valid Apple Development identity found. Add one in Xcode or explicitly set MACOS_SIGN_IDENTITY=- for Ad Hoc."
+    fi
+    printf '%s\n' "$selected"
+}
+
+sign_development_app() {
+    local app="$1" sparkle component details dr
+    # Xcode signs embedded frameworks but leaves Sparkle's prebuilt helpers Ad Hoc.
+    # Re-seal their containers inside out, keeping Xcode's expanded entitlements
+    # and hardened runtime flags. Let codesign derive new requirements.
+    sparkle="$app/Contents/Frameworks/Sparkle.framework"
+    for component in "$sparkle"/Versions/Current/XPCServices/*.xpc \
+                     "$sparkle/Versions/Current/Autoupdate" \
+                     "$sparkle/Versions/Current/Updater.app" "$sparkle" "$app"; do
+        codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
+            --preserve-metadata=identifier,entitlements,flags,runtime "$component"
+    done
+
+    codesign --verify --deep --strict --verbose=2 "$app"
+    details="$(codesign -dv --verbose=4 "$app" 2>&1)"
+    dr="$(codesign -dr - "$app")"
+    # Keep certificate names out of public workflow logs.
+    if [ "${GITHUB_ACTIONS:-}" != true ]; then printf '%s\n' "$details" "$dr"; fi
+    if [ "$SIGN_IDENTITY" != - ]; then
+        [[ "$dr" == *'identifier "iuxt.Rabbit"'* && "$dr" == *'anchor apple'* && "$dr" != *cdhash* ]] ||
+            fail "Expected a certificate-based designated requirement for iuxt.Rabbit"
+        codesign --verify -R="certificate leaf = H\"$SIGN_IDENTITY\"" "$app"
+    fi
+}
+
 if [ "$MODE" = package ]; then
+    SIGN_IDENTITY=-
+    if [ "$DEVELOPMENT_SIGNED" = true ]; then SIGN_IDENTITY="$(select_local_identity)"; fi
     OUTPUT_DIR="${OUTPUT_DIR:-$PROJECT_ROOT/build/installers}"
     source "$PROJECT_ROOT/scripts/installer.sh"
     package_installer
     exit
 fi
 
-required_tools=(xcodebuild ditto)
+required_tools=(xcodebuild ditto codesign)
 if [ "$MODE" = install ]; then required_tools+=(pgrep osascript xattr open); fi
 for tool in "${required_tools[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || fail "Missing required tool: $tool"
 done
 
+SIGN_IDENTITY="$(select_local_identity)"
 BUILD_DIR="$PROJECT_ROOT/build/local-$SUFFIX"
 DERIVED_DATA="$BUILD_DIR/DerivedData"
 BUILT_APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/$APP_NAME.app"
@@ -133,9 +200,9 @@ build_args=(
     CODE_SIGNING_REQUIRED=YES
     CODE_SIGN_STYLE=Manual
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
-    CODE_SIGN_IDENTITY=-
+    "CODE_SIGN_IDENTITY=$SIGN_IDENTITY"
     DEVELOPMENT_TEAM=
-    # Ad-hoc signatures have no Team ID to match the embedded audio frameworks.
+    # Keep the existing audio framework entitlements in both local modes.
     RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES
 )
 if [ "$VERBOSE" = false ]; then build_args+=(-quiet); fi
@@ -143,8 +210,26 @@ if [ "$VERBOSE" = false ]; then build_args+=(-quiet); fi
 printf 'Building %s %s (%s)…\n' "$APP_NAME" "$VERSION" "$SUFFIX"
 xcodebuild "${build_args[@]}" 2>&1 | tee "$BUILD_DIR/build.log"
 [ -x "$BUILT_APP/Contents/MacOS/$APP_NAME" ] || fail "Build did not produce a runnable app: $BUILT_APP"
+
+previous_app="$PACKAGED_APP"
+if [ "$MODE" = install ]; then previous_app="${INSTALL_DIR:-/Applications}/$APP_NAME.app"; fi
+previous_dr=""
+if [ "$SIGN_IDENTITY" != - ] && [ -d "$previous_app" ] && [ ! -L "$previous_app" ]; then
+    previous_dr="$(codesign -dr - "$previous_app" 2>/dev/null || true)"
+fi
+
 rm -rf "$PACKAGED_APP"
 ditto "$BUILT_APP" "$PACKAGED_APP"
+
+sign_development_app "$PACKAGED_APP"
+if [ "$SIGN_IDENTITY" != - ]; then
+    if [[ "$previous_dr" == 'designated => '* ]] &&
+        codesign --verify -R="${previous_dr#designated => }" "$PACKAGED_APP"; then
+        printf 'The new app satisfies the previous designated requirement.\n'
+    elif [ -n "$previous_dr" ]; then
+        printf 'Warning: signing identity changed. macOS may request privacy permissions again.\n' >&2
+    fi
+fi
 printf 'App built: %s\n' "$PACKAGED_APP"
 
 if [ "$MODE" = app ]; then exit 0; fi

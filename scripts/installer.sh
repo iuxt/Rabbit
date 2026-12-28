@@ -101,6 +101,9 @@ verify_installer_image() (
         error "Installer layout verification failed for $dmg_path"
         return 1
     fi
+    if [ "${DEVELOPMENT_SIGNED:-false}" = true ]; then
+        codesign --verify --deep --strict -R="certificate leaf = H\"$SIGN_IDENTITY\"" "$mount_dir/$APP_NAME.app" || return 1
+    fi
 )
 
 create_installer_image() {
@@ -240,8 +243,7 @@ check_requirements() {
         missing_tools+=("xcodebuild (Install Xcode from App Store)")
     fi
     
-    # Check for codesign unless doing an unsigned local package
-    if [ "$LOCAL_PACKAGE" = false ] && ! command -v codesign >/dev/null 2>&1; then
+    if ! command -v codesign >/dev/null 2>&1; then
         missing_tools+=("codesign (Install Xcode Command Line Tools)")
     fi
 
@@ -350,7 +352,7 @@ run_build() {
     return ${PIPESTATUS[0]}
 }
 
-# Use ad-hoc signing so Xcode includes the app sandbox entitlements.
+# Let Xcode expand the sandbox entitlements and sign the embedded frameworks.
 run_local_build() {
     local log_file="$1"
     local arch="$2"
@@ -372,7 +374,7 @@ run_local_build() {
         CODE_SIGNING_REQUIRED=YES
         CODE_SIGN_STYLE=Manual
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
-        CODE_SIGN_IDENTITY=-
+        "CODE_SIGN_IDENTITY=$SIGN_IDENTITY"
         DEVELOPMENT_TEAM=
         # Ad-hoc signatures have no Team ID to match the embedded audio frameworks.
         RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION=YES
@@ -522,20 +524,20 @@ EOF
     return 0
 }
 
-# Create an unsigned DMG for local use without archive/export/signing/notarization
+# Package a direct Xcode build without archive/export or notarization.
 create_local_installer() {
     local arch="$1"
     local suffix="$2"
     local display_name="$3"
 
-    log "Building unsigned local $display_name version..."
+    log "Building $display_name version..."
 
     local derived_data="$BUILD_DIR/DerivedData-$suffix"
     local export_path="$BUILD_DIR/local-$suffix"
     local dmg_path="$BUILD_DIR/${APP_NAME}-${VERSION}-$suffix-local.dmg"
     local error_log="$BUILD_DIR/build-local-$suffix.log"
 
-    info "Building sandboxed app for $display_name with ad-hoc signing..."
+    info "Building sandboxed app for $display_name..."
     run_local_build "$error_log" "$arch" "$derived_data"
 
     local products_dir="$derived_data/Build/Products/$CONFIGURATION"
@@ -552,7 +554,11 @@ create_local_installer() {
     mkdir -p "$export_path"
     ditto "$built_app" "$export_path/$APP_NAME.app"
     local packaged_app="$export_path/$APP_NAME.app"
-    codesign --verify --strict "$packaged_app" || return 1
+    if [ "$DEVELOPMENT_SIGNED" = true ]; then
+        sign_development_app "$packaged_app"
+    else
+        codesign --verify --strict "$packaged_app" || return 1
+    fi
     if [ -n "${RABBIT_SIGN_UPDATE_TOOL:-}" ]; then
         # Keep the pinned SwiftPM signing tool for the isolated signing step.
         install -m 755 "$derived_data/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update" "$RABBIT_SIGN_UPDATE_TOOL" || return 1
@@ -565,7 +571,7 @@ entitlements = plistlib.loads(sys.stdin.buffer.read())
 for key in ("app-sandbox", "files.user-selected.read-write", "files.bookmarks.app-scope",
             "network.client", "cs.disable-library-validation"):
     if entitlements.get("com.apple.security." + key) is not True:
-        sys.exit("Missing ad-hoc build entitlement: " + key)
+        sys.exit("Missing build entitlement: " + key)
 ' || return 1
 
     if [ "$GENERATE_DS_STORE" = true ]; then
@@ -575,8 +581,12 @@ for key in ("app-sandbox", "files.user-selected.read-write", "files.bookmarks.ap
         return $generate_status
     fi
 
-    info "Creating unsigned local DMG for $display_name..."
+    info "Creating DMG for $display_name..."
     create_installer_image "$export_path/$APP_NAME.app" "$dmg_path" "$suffix" " Local" || return 1
+    if [ "$DEVELOPMENT_SIGNED" = true ]; then
+        codesign --sign "$SIGN_IDENTITY" --timestamp=none "$dmg_path"
+        codesign --verify --strict -R="certificate leaf = H\"$SIGN_IDENTITY\"" "$dmg_path"
+    fi
 
     (cd "$BUILD_DIR" && shasum -a 256 "$(basename "$dmg_path")" > "$(basename "$dmg_path").sha256")
 
@@ -654,7 +664,9 @@ package_installer() (
     set +u
 
     # Validate environment variables based on mode
-    if [ "$LOCAL_PACKAGE" = true ]; then
+    if [ "$DEVELOPMENT_SIGNED" = true ]; then
+        info "Signing the application and DMG with Apple Development"
+    elif [ "$LOCAL_PACKAGE" = true ]; then
         warning "Local packaging mode - building unsigned DMG without signing or notarization"
     elif [ "$BYPASS_NOTARY" = false ]; then
         # Full notarization requires Developer ID
@@ -706,7 +718,9 @@ package_installer() (
             exit 1
         fi
     else
-        if [ "$LOCAL_PACKAGE" = true ]; then
+        if [ "$DEVELOPMENT_SIGNED" = true ]; then
+            info "Development signing does not include notarization"
+        elif [ "$LOCAL_PACKAGE" = true ]; then
             warning "Bypassing signing and notarization for local package"
         else
             warning "Bypassing notarization - app will be signed but not notarized"
@@ -770,7 +784,9 @@ PYTHON
             echo -e "   📏 Size: ${GREEN}$(du -h "$dmg" | cut -f1)${NC}"
             echo -e "   📋 SHA256: ${GREEN}$(cat "$dmg.sha256" | awk '{print $1}')${NC}"
             if [ "$BYPASS_NOTARY" = true ]; then
-                if [ "$LOCAL_PACKAGE" = true ]; then
+                if [ "$DEVELOPMENT_SIGNED" = true ]; then
+                    echo '   Apple Development signed, not notarized'
+                elif [ "$LOCAL_PACKAGE" = true ]; then
                     echo -e "   ⚠️  ${YELLOW}Unsigned local build${NC}"
                 elif [ -n "$DEVELOPER_ID" ] && [ "$DEVELOPER_ID" != "-" ]; then
                     echo -e "   ⚠️  ${YELLOW}Signed but not notarized${NC}"
@@ -785,7 +801,9 @@ PYTHON
     done
 
     # Show bypass instructions if applicable
-    if [ "$LOCAL_PACKAGE" = true ]; then
+    if [ "$DEVELOPMENT_SIGNED" = true ]; then
+        info "Apple Development is for testing. Gatekeeper may block this build."
+    elif [ "$LOCAL_PACKAGE" = true ]; then
         print_local_instructions
     elif [ "$BYPASS_NOTARY" = true ]; then
         print_bypass_instructions

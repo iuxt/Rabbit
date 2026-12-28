@@ -24,6 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Show build environment
         run: |
@@ -34,14 +35,45 @@ jobs:
       - name: Install packaging tools
         run: brew install create-dmg
 
-      - name: Build universal DMG
+      - name: Build and sign universal DMG
         id: build
+        shell: bash
         env:
+          P12_BASE64: ${{ secrets.RABBIT_APPLE_DEVELOPMENT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.RABBIT_APPLE_DEVELOPMENT_P12_PASSWORD }}
           RABBIT_SIGN_UPDATE_TOOL: ${{ runner.temp }}/sign_update
         run: |
           set -euo pipefail
+          : "${P12_BASE64:?Missing RABBIT_APPLE_DEVELOPMENT_P12_BASE64}"
+          : "${P12_PASSWORD:?Missing RABBIT_APPLE_DEVELOPMENT_P12_PASSWORD}"
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/rabbit-sign.XXXXXX")"
+          keychain="$signing_dir/signing.keychain-db"
+          p12="$signing_dir/identity.p12"
+          original_keychains=()
+          while IFS= read -r path; do
+            original_keychains+=("$path")
+          done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//;s/"$//')
+          cleanup() {
+            if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+            rm -rf "$signing_dir"
+            security list-keychains -d user -s "${original_keychains[@]}"
+          }
+          trap cleanup EXIT
 
-          ./build.sh --dmg --universal
+          password="$(openssl rand -hex 32)"
+          printf '%s' "$P12_BASE64" | base64 -D > "$p12"
+          unset P12_BASE64
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -k "$keychain" -f pkcs12 -x -P "$P12_PASSWORD" -T /usr/bin/codesign
+          unset P12_PASSWORD
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          unset password
+          # Only identities from the supplied P12 are eligible for this build.
+          security list-keychains -d user -s "$keychain"
+          ./build.sh --dmg --universal --development-signed
 
       - name: Sign and verify update
         env:
@@ -72,7 +104,7 @@ jobs:
             python3 .github/scripts/changelog.py "$VERSION" "$GITHUB_SHA"
             printf '## 安装与首次打开\n\n'
             printf '已支持一键更新的版本可在 Rabbit → 检查更新… 中选择“更新并重启”。首次安装或从旧版本升级请手动安装 DMG。\n\n'
-            printf '更新包使用 Sparkle 签名验证。应用使用临时签名，未经 Apple 公证。首次升级到沙盒版时，若旧的文件夹授权失效，请重新选择音乐目录。\n\n'
+            printf '应用和 DMG 使用 Apple Development 开发证书签名，未经 Apple 公证，macOS 可能阻止打开。更新包另由 Sparkle 验签。首次从临时签名版本升级时，可能需要重新授权音乐目录。\n\n'
             printf '将 Rabbit 拖入“应用程序”目录。如果提示“Rabbit 已损坏，无法打开”或无法验证开发者，确认下载来源可信后，在“终端”中运行：\n\n'
             printf '```bash\n'
             printf 'sudo xattr -r -d com.apple.quarantine /Applications/Rabbit.app\n'
