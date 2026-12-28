@@ -35,7 +35,7 @@ class MenuBarManager: NSObject {
     private let libraryManager: LibraryManager
     private var settings: MenuBarLyricsSettings?
     private var lyricsProvider: DesktopLyricsLineProvider?
-    private var lyricsView: MenuBarLyricsHostingView?
+    private var lyricsRenderer: MenuBarLyricsRenderer?
     private var lyricsSubscriptions = Set<AnyCancellable>()
 
     init(playbackManager: PlaybackManager, playlistManager: PlaylistManager, libraryManager: LibraryManager) {
@@ -79,8 +79,7 @@ class MenuBarManager: NSObject {
             lyricsProvider = nil
         }
         guard next.keepRunning || next.enabled else {
-            lyricsView?.removeFromSuperview()
-            lyricsView = nil
+            lyricsRenderer = nil
             if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
             statusItem = nil
             return
@@ -141,28 +140,18 @@ class MenuBarManager: NSObject {
         guard let statusItem, let button = statusItem.button, let settings else { return }
         let icon = playbackManager.isPlaying ? Icons.playCircleFill : Icons.pauseCircleFill
         if let provider = lyricsProvider, let track = playbackManager.currentTrack,
-           let content = MenuBarLyricsView(
+           let renderer = MenuBarLyricsRenderer(
                 icon: icon, track: track, provider: provider, state: state ?? provider.state,
-                settings: settings, keepWidthWhileLoading: lyricsView != nil
+                settings: settings, keepWidthWhileLoading: lyricsRenderer != nil
            ) {
             if statusItem.length != settings.width { statusItem.length = settings.width }
-            button.image = nil
-            button.toolTip = content.text
-            button.setAccessibilityLabel(content.text.map { "Rabbit, " + $0 } ?? "Rabbit")
-            if let lyricsView {
-                lyricsView.rootView = content
-            } else {
-                let view = MenuBarLyricsHostingView(rootView: content)
-                view.sizingOptions = []
-                view.frame = button.bounds
-                view.autoresizingMask = [.width, .height]
-                button.addSubview(view)
-                lyricsView = view
-            }
+            lyricsRenderer = renderer
+            button.toolTip = renderer.text
+            button.setAccessibilityLabel(renderer.text.map { "Rabbit, " + $0 } ?? "Rabbit")
+            renderer.display(on: button, provider: provider)
             return
         }
-        lyricsView?.removeFromSuperview()
-        lyricsView = nil
+        lyricsRenderer = nil
         button.toolTip = nil
         button.setAccessibilityLabel("Rabbit")
         statusItem.length = NSStatusItem.variableLength

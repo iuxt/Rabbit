@@ -92,6 +92,14 @@ enum DesktopLyricsLineSelection {
 }
 
 enum DesktopLyricsScroll {
+    static func pagedDistance(_ distance: CGFloat, textWidth: CGFloat, visibleWidth: CGFloat) -> CGFloat {
+        guard visibleWidth > 0, textWidth > visibleWidth else { return 0 }
+        // Show overlapping pages without continuous motion.
+        let overflow = textWidth - visibleWidth
+        let step = overflow / ceil(overflow / (visibleWidth * 0.75))
+        return (distance / step).rounded() * step
+    }
+
     static func distance(
         for line: LyricLine, at time: TimeInterval, isTimed: Bool,
         textWidth: CGFloat, visibleWidth: CGFloat

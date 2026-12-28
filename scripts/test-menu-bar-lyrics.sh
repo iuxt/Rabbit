@@ -6,7 +6,8 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 # Compile the real status item, renderer and provider against an isolated playback fixture.
 sed -n '/^enum Icons {/,/^}/p' Utilities/Constants.swift > "$tmp_dir/Icons.swift"
-sed 's/private var statusItem:/private(set) var statusItem:/' Managers/MenuBarManager.swift > "$tmp_dir/MenuBarManager.swift"
+sed -e 's/private var statusItem:/private(set) var statusItem:/' \
+    -e 's/private var lyricsProvider:/private(set) var lyricsProvider:/' Managers/MenuBarManager.swift > "$tmp_dir/MenuBarManager.swift"
 cat > "$tmp_dir/Test.swift" <<'SWIFT'
 import AppKit
 import Combine
@@ -100,34 +101,61 @@ class LibraryManager {
         configure()
         let item = manager.statusItem!
         let button = item.button!
-        func host() -> MenuBarLyricsHostingView {
-            button.subviews.compactMap { $0 as? MenuBarLyricsHostingView }.first!
+        func checkTemplate(hasText: Bool = true) {
+            let image = button.image!
+            precondition(image.isTemplate, "AppKit must control the appearance on each display")
+            precondition(image.size.width == item.length - 12)
+            let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            func hasInk(in columns: Range<Int>) -> Bool {
+                columns.contains { x in
+                    (0..<bitmap.pixelsHigh).contains { y in bitmap.colorAt(x: x, y: y)!.alphaComponent > 0.5 }
+                }
+            }
+            let scale = bitmap.pixelsWide / Int(image.size.width)
+            precondition(hasInk(in: 0..<(16 * scale)), "Missing playback symbol")
+            precondition(hasInk(in: (21 * scale)..<bitmap.pixelsWide) == hasText, "Unexpected text mask")
         }
+        let provider = manager.lyricsProvider!
         let menu = item.menu
-        precondition(menu != nil && host().rootView.text == "测试歌曲 – 演唱者")
-        precondition(host().hitTest(.zero) == nil && item.length == 200)
-        precondition(host().bounds.width > 0 && host().bounds.height > 0)
+        precondition(menu != nil && button.toolTip == "测试歌曲 – 演唱者")
+        precondition(item.length == 200 && button.isEnabled)
+        checkTemplate()
         let progress = playback.playbackProgressState
         progress.currentTime = 1
-        precondition(host().rootView.text == first.text)
+        precondition(button.toolTip == first.text)
         progress.currentTime = 3
-        precondition(host().rootView.text == first.text, "Blank interval must hold the previous line")
+        precondition(button.toolTip == first.text, "Blank interval must hold the previous line")
         progress.currentTime = 5
-        precondition(host().rootView.scrollingLine == last && item.length == 200 && item.menu === menu)
+        precondition(button.toolTip == last.text && item.length == 200 && item.menu === menu)
+        checkTemplate()
+        let earlyFrame = button.image!.tiffRepresentation!
+        progress.currentTime = 6
+        precondition(earlyFrame != button.image!.tiffRepresentation!, "Seeking must scroll long lyrics")
+        playback.isPlaying = true
+        let playingFrame = button.image
+        pump(0.15)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            precondition(button.image !== playingFrame, "Long lyrics must scroll between playback samples")
+        }
+        checkTemplate()
+        playback.isPlaying = false
+        let pausedFrame = button.image
+        pump(0.1)
+        precondition(button.image === pausedFrame, "Pausing must stop the animation")
         progress.currentTime = 3.95
         playback.isPlaying = true
         pump(0.15)
-        precondition(host().rootView.text == last.text, "Boundary must fire without another sample")
+        precondition(button.toolTip == last.text, "Boundary must fire without another sample")
         playback.isPlaying = false
-        precondition(!host().rootView.provider.playbackAnchor.isPlaying)
-        let pausedTime = host().rootView.provider.rendererSampleTime
+        precondition(!provider.playbackAnchor.isPlaying)
+        let pausedTime = provider.rendererSampleTime
         precondition(pausedTime >= 4 && progress.currentTime == 3.95)
         let translated = LyricLine(text: "译文", startTime: 4, endTime: 8)
         store.cached[track.id] = .init(lines: [first, blank, translated], hasTimed: true)
         NotificationCenter.default.post(name: .lyricsScriptPreferenceDidChange, object: nil)
         pump()
-        precondition(host().rootView.text == translated.text, "Cached reload must preserve the paused line")
-        precondition(host().rootView.provider.rendererSampleTime == pausedTime)
+        precondition(button.toolTip == translated.text, "Cached reload must preserve the paused line")
+        precondition(provider.rendererSampleTime == pausedTime)
 
         configure(fallback: false)
         let expandedWidth = button.bounds.width
@@ -140,21 +168,22 @@ class LibraryManager {
             precondition(store.pending != nil)
             precondition(item.length == 200 && button.bounds.width == expandedWidth,
                          "Loading must keep the expanded status item width")
-            precondition(host().rootView.text == nil && button.toolTip == nil,
+            checkTemplate(hasText: false)
+            precondition(button.toolTip == nil,
                          "Loading must clear the outgoing lyrics and tooltip")
         }
         beginReload()
         store.finish([first, blank, last])
         pump()
-        precondition(button.bounds.width == expandedWidth && host().rootView.text == last.text)
-        precondition(host().rootView.provider.rendererSampleTime == pausedTime)
+        precondition(button.bounds.width == expandedWidth && button.toolTip == last.text)
+        precondition(provider.rendererSampleTime == pausedTime)
 
         beginReload()
         progress.currentTime = 1.5
         store.finish([first, blank, last])
         pump()
-        precondition(host().rootView.text == first.text, "A seek during reload must override the old anchor")
-        precondition(host().rootView.provider.rendererSampleTime == 1.5)
+        precondition(button.toolTip == first.text, "A seek during reload must override the old anchor")
+        precondition(provider.rendererSampleTime == 1.5)
 
         beginReload()
         progress.currentTime = 3.95
@@ -163,7 +192,7 @@ class LibraryManager {
         playback.isPlaying = false
         store.finish([first, blank, last])
         pump()
-        precondition(host().rootView.text == last.text, "Playback must advance and pause during reload")
+        precondition(button.toolTip == last.text, "Playback must advance and pause during reload")
 
         beginReload()
         progress.currentTime = 3.95
@@ -171,22 +200,26 @@ class LibraryManager {
         pump(0.15)
         store.finish([first, blank, last])
         pump()
-        precondition(host().rootView.provider.rendererSampleTime > 4,
+        precondition(provider.rendererSampleTime > 4,
                      "A running reload must use the elapsed time at completion")
         playback.isPlaying = false
         configure(width: 500, scroll: false)
-        precondition(item.length == 360 && host().rootView.scrollingLine == nil)
+        precondition(item.length == 360 && button.toolTip == last.text)
+        checkTemplate()
+        let staticFrame = button.image
+        progress.currentTime = 6
+        precondition(button.image === staticFrame, "Scrolling is disabled")
         progress.currentTime = 0
         configure(width: 100)
-        precondition(item.length == 120 && host().rootView.text == "测试歌曲 – 演唱者")
+        precondition(item.length == 120 && button.toolTip == "测试歌曲 – 演唱者")
         store.cached[track.id] = .init(lines: [LyricLine(text: "新歌词", startTime: 0)], hasTimed: true)
         NotificationCenter.default.post(name: .downloadedLyricsDidChange, object: track.url)
         pump()
-        precondition(host().rootView.text == "新歌词")
+        precondition(button.toolTip == "新歌词")
         store.cached[track.id] = .init(lines: [first], hasTimed: false)
         NotificationCenter.default.post(name: .lyricsScriptPreferenceDidChange, object: nil)
         pump()
-        precondition(host().rootView.text == "测试歌曲 – 演唱者")
+        precondition(button.toolTip == "测试歌曲 – 演唱者")
         configure(fallback: false)
         precondition(item.length == NSStatusItem.variableLength && button.image != nil)
         playback.currentTrack = Track(title: "slow load")
@@ -198,18 +231,18 @@ class LibraryManager {
         pump()
         store.finish([LyricLine(text: "stale", startTime: 0)])
         pump()
-        precondition(host().rootView.text == first.text)
+        precondition(button.toolTip == first.text)
 
         playback.currentTrack = Track(title: "next song")
         progress.currentTime = 0
         playback.isPlaying = false // Notification precedes the queued track subscription.
-        precondition(item.length == 200 && host().rootView.text == nil && button.toolTip == nil)
+        precondition(item.length == 200 && button.toolTip == nil)
         pump()
         precondition(store.pending != nil && button.bounds.width == expandedWidth)
         let opening = LyricLine(text: "开头", startTime: 0, endTime: 1)
         store.finish([opening, first])
         pump()
-        precondition(host().rootView.text == opening.text, "A different song must reset the anchor")
+        precondition(button.toolTip == opening.text, "A different song must reset the anchor")
         playback.currentTrack = track
         progress.currentTime = 1.5
         pump()
@@ -233,5 +266,5 @@ class LibraryManager {
 SWIFT
 xcrun swiftc Models/Core/{Lyrics,PlaybackProgressState}.swift Core/{DesktopLyricsLineSelection,KaraokeTiming}.swift \
     Core/Lyrics/TrackLyricsLineSelection.swift Views/DesktopLyrics/DesktopLyricsLineProvider.swift \
-    Views/Components/{ScrollingLyricLine,MenuBarLyricsView}.swift "$tmp_dir"/*.swift -o "$tmp_dir/Test"
+    Views/Components/MenuBarLyricsRenderer.swift "$tmp_dir"/*.swift -o "$tmp_dir/Test"
 "$tmp_dir/Test"
