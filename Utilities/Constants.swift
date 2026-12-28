@@ -92,7 +92,7 @@ enum Icons {
 enum About {
     static let bundleIdentifier = "iuxt.Rabbit"
     static let appTitle = "Rabbit"
-    static let appWebsite = "https://github.com/iuxt/Rabbit"
+    static let appWebsite = "https://rabbit.babudiu.com"
     static let appWiki = "https://github.com/iuxt/Rabbit/wiki"
     static let sponsor = "https://github.com/sponsors/iuxt"
     // Synchronized from VERSION by scripts/version.py.

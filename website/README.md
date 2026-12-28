@@ -1,6 +1,6 @@
 # Rabbit 官网
 
-使用 Hugo 构建的中文产品介绍页，部署到 <https://iuxt.github.io/Rabbit/>。
+使用 Hugo 构建的中文产品介绍页，部署到 <https://rabbit.babudiu.com/>。
 
 ## 本地预览
 
@@ -32,8 +32,8 @@ hugo --source website --gc --minify --panicOnWarning
 
 1. 仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
 2. 将包含根目录 `VERSION` 变更的提交推送到 `main`，`.github/workflows/website.yml` 会构建并部署官网。
-3. 仅修改官网、共享图片或部署配置时，变更会随下一次版本更新发布。
+3. 仅修改官网、共享图片或部署配置时，可以在 **Actions → Deploy website to GitHub Pages → Run workflow** 中选择 `main` 单独部署，也可以等到下一次版本更新。
 
-工作流从 Pages 获取实际 `baseURL`，所有本地资源和首页锚点支持项目子路径。改用自定义域名时，在 Pages 设置域名并同步修改 `hugo.toml` 的默认地址。
+在 **Settings → Pages → Custom domain** 中配置 `rabbit.babudiu.com`，将该域名的 CNAME 指向 `iuxt.github.io`。证书签发后启用 **Enforce HTTPS**。生产构建使用 `hugo.toml` 中的 `baseURL`。
 
 部署方式参考 [Hugo 官方 GitHub Pages 文档](https://gohugo.io/host-and-deploy/deploy-to-github-pages/)。

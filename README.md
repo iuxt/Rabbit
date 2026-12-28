@@ -1,20 +1,20 @@
 # Rabbit
 
-一款原生 macOS 本地音乐播放器，用清晰的资料库、随专辑封面变化的界面和同步歌词，让收藏的音乐更方便浏览、也更适合专心聆听。
+Rabbit 是一款原生 macOS 本地音乐播放器，支持无缝播放、逐字同步歌词和随专辑封面变色的全屏界面。
 
-使用 Swift、SwiftUI 和 AppKit 构建。添加自己的音乐文件夹，即可离线浏览和播放；需要补齐歌曲资料时，也可以按需搜索标签、歌词和封面。
+添加音乐文件夹后，就能按艺人、专辑或原有目录离线浏览和播放。缺少歌词、封面或歌曲标签时，可以在播放器里搜索并补齐。
 
-[下载安装](https://github.com/iuxt/Rabbit/releases) · [反馈问题](https://github.com/iuxt/Rabbit/issues)
+[官网](https://rabbit.babudiu.com/) · [下载安装](https://github.com/iuxt/Rabbit/releases) · [反馈问题](https://github.com/iuxt/Rabbit/issues)
 
-由 [张理坤（iuxt）](https://github.com/iuxt) 开发维护。官网源码位于 [`website/`](website/README.md)，使用 Hugo 渲染，并通过 GitHub Actions 部署到 GitHub Pages。
+由 [张理坤（iuxt）](https://github.com/iuxt) 开发维护。[官网源码与部署说明](website/README.md)
 
 ## 特点
 
-1. 使用 Swift、SwiftUI 和 AppKit 构建
-2. 支持Apple Music 的 ttml 格式的歌词，歌词特点：逐字歌词、对唱、多语言切换（如简繁切换）
-3. 支持自动下载封面、歌词、歌曲标签（通过QQ音乐和网易云音乐接口）
-4. 支持通过预览快速调整歌词时间
-5. 不支持任何AI功能
+- 使用 Swift、SwiftUI 和 AppKit 构建。
+- 支持 Apple Music 的 TTML 歌词格式，可逐字高亮、分栏显示对唱歌词，并切换文件中已有的语言版本。
+- 可自动下载缺失的歌词和封面，也可以从网易云音乐或 QQ 音乐搜索歌曲标签，确认后保存。
+- 调整歌词时间时可实时预览同步效果。
+- 不含 AI 功能。
 
 ## 界面预览
 

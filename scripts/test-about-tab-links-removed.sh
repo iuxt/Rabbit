@@ -11,7 +11,7 @@ fi
 
 if ! rg -Fq 'URL(string: About.appWebsite)' "$about_view" ||
    ! rg -Fq 'title: "\(About.appWebsite)"' "$about_view"; then
-    printf 'About must show the GitHub repository address as a link.\n' >&2
+    printf 'About must show the official website address as a link.\n' >&2
     exit 1
 fi
 

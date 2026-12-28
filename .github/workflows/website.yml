@@ -1,6 +1,7 @@
 name: Deploy website to GitHub Pages
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -33,14 +34,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/hugo.tar.gz" -C "$RUNNER_TEMP/hugo"
           echo "$RUNNER_TEMP/hugo" >> "$GITHUB_PATH"
       - name: Configure Pages
-        id: pages
         uses: actions/configure-pages@v6
       - name: Build website
-        env:
-          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           ./scripts/version.py check
-          hugo --source website --gc --minify --panicOnWarning --baseURL "${PAGES_BASE_URL}/"
+          hugo --source website --gc --minify --panicOnWarning
       - name: Upload website
         uses: actions/upload-pages-artifact@v5
         with:
