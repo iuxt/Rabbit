@@ -3,15 +3,43 @@ import AppKit
 
 final class LibrarySearchField: NSSearchField {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Give the active field editor first chance before the playback menu handles ⌘←/→.
-        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-              event.specialKey == .leftArrow || event.specialKey == .rightArrow,
-              let editor = currentEditor(), window?.firstResponder === editor else {
+        guard let editor = currentEditor(), window?.firstResponder === editor,
+              isEditingShortcut(event) else {
             return super.performKeyEquivalent(with: event)
         }
 
+        // Let AppKit interpret the actual event, including selection and marked text.
         editor.keyDown(with: event)
         return true
+    }
+
+    private func isEditingShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags == .command {
+            return event.specialKey == .leftArrow || event.specialKey == .rightArrow
+        }
+
+        let modifiers = flags.subtracting(.shift)
+        switch event.specialKey {
+        case .leftArrow, .rightArrow, .upArrow, .downArrow:
+            return modifiers == .option || modifiers == .control
+        default:
+            break
+        }
+
+        guard let key = event.charactersIgnoringModifiers?.lowercased(), key.count == 1 else { return false }
+        switch modifiers {
+        case .option:
+            // Option can insert a character or start a dead-key sequence.
+            return event.specialKey == nil
+        case .control:
+            let bindings = flags.contains(.shift) ? "abefnpv" : "abdefhklnoptvy"
+            return bindings.contains(key)
+        case [.control, .option]:
+            return key == "b" || key == "f"
+        default:
+            return false
+        }
     }
 }
 

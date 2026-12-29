@@ -92,6 +92,38 @@ struct ShortcutSettings: RawRepresentable, Equatable {
     }
 }
 
+enum ShortcutRecording: Equatable {
+    case cancel, clear, invalid, reserved
+    case assign(KeyboardShortcut)
+
+    @MainActor
+    init(event: NSEvent, menu: NSMenu?) {
+        switch event.keyCode {
+        case 53: // Escape
+            self = .cancel
+        case 51, 117: // Delete and forward delete (which can include the implicit Fn flag)
+            self = event.modifierFlags.shortcutModifiers.isEmpty ? .clear : .reserved
+        default:
+            guard let shortcut = KeyboardShortcut(recording: event) else {
+                self = .invalid
+                return
+            }
+            self = shortcut.isReserved || shortcut.matchesSystemCommand(in: menu) ? .reserved : .assign(shortcut)
+        }
+    }
+}
+
+private extension NSEvent.ModifierFlags {
+    var shortcutModifiers: EventModifiers {
+        var modifiers: EventModifiers = []
+        if contains(.control) { modifiers.insert(.control) }
+        if contains(.option) { modifiers.insert(.option) }
+        if contains(.shift) { modifiers.insert(.shift) }
+        if contains(.command) { modifiers.insert(.command) }
+        return modifiers
+    }
+}
+
 extension KeyboardShortcut {
     var isReserved: Bool {
         switch modifiers {
@@ -102,7 +134,7 @@ extension KeyboardShortcut {
         case [.command, .option]:
             return key == "h" || key == .space
         case [.command, .control]:
-            return key == "f" || key == "q"
+            return key == "f" || key == "q" || key == .space
         case .control:
             return key == .space
         default:
@@ -110,14 +142,28 @@ extension KeyboardShortcut {
         }
     }
 
+    @MainActor
+    fileprivate func matchesSystemCommand(in menu: NSMenu?) -> Bool {
+        guard let menu else { return false }
+        return menu.items.contains { item in
+            if let submenu = item.submenu {
+                return matchesSystemCommand(in: submenu)
+            }
+            // AppKit commands use the responder chain or target an NSResponder.
+            // Leave SwiftUI buttons to Rabbit's own reassignment dialog.
+            guard item.action != nil, item.target == nil || item.target is NSResponder,
+                  item.keyEquivalent.lowercased() == String(key.character) else { return false }
+            let flags = item.keyEquivalentModifierMask
+            if flags.contains(.function), key.character.isASCII { return false }
+            var itemModifiers = flags.shortcutModifiers
+            if item.keyEquivalent.first?.isUppercase == true { itemModifiers.insert(.shift) }
+            return itemModifiers == modifiers
+        }
+    }
+
     // Ignore Caps Lock and the implicit fn/numeric-pad flags on arrow keys.
     init?(recording event: NSEvent) {
-        let flags = event.modifierFlags
-        var modifiers: EventModifiers = []
-        if flags.contains(.control) { modifiers.insert(.control) }
-        if flags.contains(.option) { modifiers.insert(.option) }
-        if flags.contains(.shift) { modifiers.insert(.shift) }
-        if flags.contains(.command) { modifiers.insert(.command) }
+        var modifiers = event.modifierFlags.shortcutModifiers
 
         guard let characters = event.charactersIgnoringModifiers, characters.count == 1,
               let character = characters.lowercased().first else { return nil }

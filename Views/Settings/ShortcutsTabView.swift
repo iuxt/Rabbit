@@ -159,21 +159,17 @@ struct ShortcutsTabView: View {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
             guard let window, event.window === window, window.isKeyWindow else { return event }
             guard !event.isARepeat else { return nil }
-            switch event.keyCode {
-            case 53: // Escape
+            switch ShortcutRecording(event: event, menu: NSApp.mainMenu) {
+            case .cancel:
                 stopRecording()
-            case 51, 117: // Delete, forward delete
+            case .clear:
                 stopRecording()
                 shortcuts[action] = nil
-            default:
-                guard let shortcut = KeyboardShortcut(recording: event) else {
-                    errorMessage = String(appLocalized: "Use ⌘, ⌥ or ⌃ with a key, or press Space or a function key.")
-                    return nil
-                }
-                guard !shortcut.isReserved else {
-                    errorMessage = String(appLocalized: "This shortcut is reserved for macOS or text editing.")
-                    return nil
-                }
+            case .invalid:
+                errorMessage = String(appLocalized: "Use ⌘, ⌥ or ⌃ with a key, or press Space or a function key.")
+            case .reserved:
+                errorMessage = String(appLocalized: "This shortcut is reserved for macOS or text editing.")
+            case .assign(let shortcut):
                 request(shortcut, for: action)
             }
             return nil

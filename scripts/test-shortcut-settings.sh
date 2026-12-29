@@ -28,11 +28,13 @@ import AppKit
         }
         precondition(!settings.contains("DisclosureGroup"))
 
+        func event(_ key: String, _ flags: NSEvent.ModifierFlags, code: UInt16 = 0) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                             timestamp: 0, windowNumber: 0, context: nil, characters: key,
+                             charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+        }
         func record(_ key: String, _ flags: NSEvent.ModifierFlags, code: UInt16 = 0) -> KeyboardShortcut? {
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-                                       timestamp: 0, windowNumber: 0, context: nil, characters: key,
-                                       charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
-            return KeyboardShortcut(recording: event)
+            KeyboardShortcut(recording: event(key, flags, code: code))
         }
 
         let right = record("\u{f703}", [.command, .function, .numericPad], code: 124)!
@@ -47,6 +49,37 @@ import AppKit
         precondition(record("\r", [.command]) == nil)
         precondition(record("v", [.command])!.isReserved && record("q", [.command])!.isReserved)
         precondition(record("z", [.shift, .command])!.isReserved)
+        precondition(record(" ", [.control, .command])!.isReserved)
+
+        _ = NSApplication.shared
+        let main = NSMenu()
+        let edit = NSMenu()
+        main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        let system = edit.addItem(withTitle: "System", action: #selector(NSText.copy(_:)), keyEquivalent: "j")
+        system.keyEquivalentModifierMask = [.command, .option]
+        let candidate = event("j", [.command, .option])
+        precondition(ShortcutRecording(event: candidate, menu: main) == .reserved)
+        precondition(ShortcutRecording(event: event("j", .command), menu: main) == .assign(KeyboardShortcut("j")))
+        system.keyEquivalent = "J"
+        system.keyEquivalentModifierMask = .command
+        precondition(ShortcutRecording(event: event("J", [.command, .shift]), menu: main) == .reserved)
+        system.keyEquivalent = "j"
+        system.keyEquivalentModifierMask = [.command, .option]
+        let callback = NSObject()
+        system.target = callback
+        precondition(ShortcutRecording(event: candidate, menu: main) == .assign(KeyboardShortcut("j", modifiers: [.command, .option])))
+        system.target = nil
+        system.action = nil
+        precondition(ShortcutRecording(event: candidate, menu: main) != .reserved)
+
+        precondition(ShortcutRecording(event: event("\u{1b}", [], code: 53), menu: nil) == .cancel)
+        for (code, key, flags) in [(UInt16(51), "\u{7f}", NSEvent.ModifierFlags()), (117, "\u{f728}", .function)] {
+            precondition(ShortcutRecording(event: event(key, flags, code: code), menu: nil) == .clear)
+            for modifier in [NSEvent.ModifierFlags.command, .option, .control, .shift] {
+                let modified = event(key, flags.union(modifier), code: code)
+                precondition(ShortcutRecording(event: modified, menu: nil) == .reserved)
+            }
+        }
 
         let newKey = record("k", [.control, .option, .command, .capsLock])!
         precondition(newKey.keyCaps == ["⌃", "⌥", "⌘", "K"])
