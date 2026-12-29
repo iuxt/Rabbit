@@ -403,6 +403,7 @@ extension SettingsView.SettingsTab: TabbedItem {
         case .general: return String(appLocalized: "General")
         case .appearance: return String(appLocalized: "Appearance")
         case .library: return String(appLocalized: "Library")
+        case .shortcuts: return String(appLocalized: "Shortcuts")
         case .about: return String(appLocalized: "About")
         }
     }

@@ -16,6 +16,7 @@ struct SettingsView: View {
         case general = "General"
         case appearance = "Appearance"
         case library = "Library"
+        case shortcuts = "Shortcuts"
         case about = "About"
 
         var icon: String {
@@ -23,6 +24,7 @@ struct SettingsView: View {
             case .general: return Icons.settings
             case .appearance: return Icons.paintpalette
             case .library: return Icons.customMusicNoteRectangleStack
+            case .shortcuts: return "keyboard"
             case .about: return Icons.infoCircle
             }
         }
@@ -32,6 +34,7 @@ struct SettingsView: View {
             case .general: return Icons.settings
             case .appearance: return Icons.paintpalette
             case .library: return Icons.customMusicNoteRectangleStack
+            case .shortcuts: return "keyboard"
             case .about: return Icons.infoCircleFill
             }
         }
@@ -74,6 +77,8 @@ struct SettingsView: View {
                     AppearanceTabView()
                 case .library:
                     LibraryTabView()
+                case .shortcuts:
+                    ShortcutsTabView()
                 case .about:
                     AboutTabView()
                 }

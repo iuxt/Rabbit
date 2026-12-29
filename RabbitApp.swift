@@ -13,6 +13,8 @@ struct RabbitApp: App {
         _localizationSettings = StateObject(wrappedValue: LocalizationSettings())
     }
     
+    @AppStorage(ShortcutSettings.storageKey) private var shortcuts = ShortcutSettings()
+
     @AppStorage("showFoldersTab")
     private var showFoldersTab = true
     
@@ -181,7 +183,7 @@ extension RabbitApp {
                 localizedMenuText("Settings")
             }
         }
-        .keyboardShortcut(",", modifiers: .command)
+        .keyboardShortcut(shortcuts[.settings])
     }
     
     // MARK: - File Menu Commands
@@ -233,7 +235,7 @@ extension RabbitApp {
                 localizedMenuText("Close")
             }
         }
-        .keyboardShortcut("w", modifiers: .command)
+        .keyboardShortcut(shortcuts[.closeWindow])
     }
     
     private func closeWindow() {
@@ -269,7 +271,7 @@ extension RabbitApp {
                 localizedMenuText("Playlist")
             }
         }
-        .keyboardShortcut("n", modifiers: .command)
+        .keyboardShortcut(shortcuts[.newPlaylist])
     }
 
     private func newPlaylistFromSelectionMenuItem() -> some View {
@@ -285,7 +287,7 @@ extension RabbitApp {
                 localizedMenuText("Playlist from Selection")
             }
         }
-        .keyboardShortcut("n", modifiers: [.command, .shift])
+        .keyboardShortcut(shortcuts[.playlistFromSelection])
     }
 
     // MARK: - Library Menu Items
@@ -300,7 +302,7 @@ extension RabbitApp {
                 localizedMenuText("Add Folder(s) to Library")
             }
         }
-        .keyboardShortcut("o", modifiers: .command)
+        .keyboardShortcut(shortcuts[.addFolder])
     }
 
     private func refreshLibraryMenuItem() -> some View {
@@ -313,7 +315,7 @@ extension RabbitApp {
                 localizedMenuText("Refresh Library Folders")
             }
         }
-        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .keyboardShortcut(shortcuts[.refreshLibrary])
     }
 
     // MARK: - Playback Menu Commands
@@ -353,7 +355,7 @@ extension RabbitApp {
                 localizedMenuText("Play/Pause")
             }
         }
-        .keyboardShortcut(" ", modifiers: [])
+        .keyboardShortcut(shortcuts[.playPause])
         .disabled(appCoordinator.playbackManager.currentTrack == nil)
     }
     
@@ -371,7 +373,7 @@ extension RabbitApp {
                 localizedMenuText("Shuffle")
             }
         }
-        .keyboardShortcut("s", modifiers: .command)
+        .keyboardShortcut(shortcuts[.shuffle])
         .id(menuUpdateTrigger)
     }
     
@@ -386,7 +388,7 @@ extension RabbitApp {
                 Text(repeatModeLabel)
             }
         }
-        .keyboardShortcut("r", modifiers: .command)
+        .keyboardShortcut(shortcuts[.repeatMode])
         .id(menuUpdateTrigger)
     }
     
@@ -411,7 +413,7 @@ extension RabbitApp {
                 localizedMenuText("Next")
             }
         }
-        .keyboardShortcut(.rightArrow, modifiers: .command)
+        .keyboardShortcut(shortcuts[.next])
         .disabled(appCoordinator.playbackManager.currentTrack == nil)
     }
     
@@ -428,7 +430,7 @@ extension RabbitApp {
                 localizedMenuText("Previous")
             }
         }
-        .keyboardShortcut(.leftArrow, modifiers: .command)
+        .keyboardShortcut(shortcuts[.previous])
         .disabled(appCoordinator.playbackManager.currentTrack == nil)
     }
     
@@ -451,7 +453,7 @@ extension RabbitApp {
                 localizedMenuText("Seek Forward")
             }
         }
-        .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
+        .keyboardShortcut(shortcuts[.seekForward])
         .disabled(appCoordinator.playbackManager.currentTrack == nil)
     }
     
@@ -474,7 +476,7 @@ extension RabbitApp {
                 localizedMenuText("Seek Backward")
             }
         }
-        .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
+        .keyboardShortcut(shortcuts[.seekBackward])
         .disabled(appCoordinator.playbackManager.currentTrack == nil)
     }
     
@@ -498,7 +500,7 @@ extension RabbitApp {
                 localizedMenuText("Volume Up")
             }
         }
-        .keyboardShortcut(.upArrow, modifiers: .command)
+        .keyboardShortcut(shortcuts[.volumeUp])
     }
     
     private func volumeDownMenuItem() -> some View {
@@ -515,7 +517,7 @@ extension RabbitApp {
                 localizedMenuText("Volume Down")
             }
         }
-        .keyboardShortcut(.downArrow, modifiers: .command)
+        .keyboardShortcut(shortcuts[.volumeDown])
     }
     
     // MARK: - Window Menu Commands
@@ -535,7 +537,7 @@ extension RabbitApp {
                     localizedMenuText("Equalizer")
                 }
             }
-            .keyboardShortcut("e", modifiers: [.command, .option])
+            .keyboardShortcut(shortcuts[.equalizer])
 
             Button {
                 MiniPlayerWindowManager.shared.show()
@@ -549,7 +551,7 @@ extension RabbitApp {
                     localizedMenuText("Mini Player")
                 }
             }
-            .keyboardShortcut("m", modifiers: [.command, .option])
+            .keyboardShortcut(shortcuts[.miniPlayer])
             .disabled(appCoordinator.playbackManager.currentTrack == nil)
 
             Button {
@@ -564,7 +566,7 @@ extension RabbitApp {
                     localizedMenuText("Immersive Mode")
                 }
             }
-            .keyboardShortcut("f", modifiers: [.command, .option])
+            .keyboardShortcut(shortcuts[.immersive])
             .disabled(appCoordinator.playbackManager.currentTrack == nil)
 
             Divider()
@@ -605,7 +607,7 @@ extension RabbitApp {
                 localizedMenuText("Search Library")
             }
         }
-        .keyboardShortcut("f", modifiers: .command)
+        .keyboardShortcut(shortcuts[.search])
     }
     
     private func foldersTabToggle() -> some View {
@@ -616,7 +618,7 @@ extension RabbitApp {
                 localizedMenuText("Folders Tab")
             }
         }
-        .keyboardShortcut("f", modifiers: [.command, .option, .shift])
+        .keyboardShortcut(shortcuts[.foldersTab])
     }
     
     // MARK: - Help Menu Commands
@@ -680,7 +682,7 @@ extension RabbitApp {
                 localizedMenuText("Rabbit User Guide")
             }
         }
-        .keyboardShortcut("?", modifiers: .command)
+        .keyboardShortcut(shortcuts[.userGuide])
     }
     
     // MARK: - Helper Properties

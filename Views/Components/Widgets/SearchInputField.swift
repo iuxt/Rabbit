@@ -1,6 +1,20 @@
 import SwiftUI
 import AppKit
 
+final class LibrarySearchField: NSSearchField {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Give the active field editor first chance before the playback menu handles ⌘←/→.
+        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+              event.specialKey == .leftArrow || event.specialKey == .rightArrow,
+              let editor = currentEditor(), window?.firstResponder === editor else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        editor.keyDown(with: event)
+        return true
+    }
+}
+
 struct SearchInputField: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
@@ -20,7 +34,7 @@ struct SearchInputField: NSViewRepresentable {
     }
     
     func makeNSView(context: Context) -> NSSearchField {
-        let searchField = NSSearchField()
+        let searchField = LibrarySearchField()
         searchField.placeholderString = placeholder
         searchField.delegate = context.coordinator
         searchField.bezelStyle = .roundedBezel

@@ -65,6 +65,8 @@ struct ContentView: View {
     @EnvironmentObject var playlistManager: PlaylistManager
     @EnvironmentObject private var localizationSettings: LocalizationSettings
         
+    @AppStorage(ShortcutSettings.storageKey) private var shortcuts = ShortcutSettings()
+
     @AppStorage("showFoldersTab")
     private var showFoldersTab = true
     @AppStorage("useArtworkColors")
@@ -119,8 +121,10 @@ struct ContentView: View {
         }
         .environment(\.locale, localizationSettings.locale)
         .id(localizationSettings.appLanguage.id)
-        .onKeyPress(.space) {
-            if isCurrentlyEditingText() {
+        .onKeyPress(.space, phases: .down) { press in
+            guard shortcuts[.playPause] == KeyboardShortcut(.space, modifiers: []),
+                  press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+                  !isCurrentlyEditingText() else {
                 return .ignored
             }
             
