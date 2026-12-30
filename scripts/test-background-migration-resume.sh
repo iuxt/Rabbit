@@ -24,7 +24,8 @@ struct FullTrack: FetchableRecord, TableRecord {
  let id:Int64
  var trackId:Int64? {id}
  static let databaseTableName="tracks"
- init(row: Row){id=row["id"]}
+ var albumId:Int64?
+ init(row: Row){id=row["id"]; albumId=row["album_id"]}
  enum Columns {static let isDuplicate=Column("is_duplicate");static let trackId=Column("id")}
 }
 struct Artist: TableRecord {
@@ -61,7 +62,13 @@ final class DatabaseManager {
   try db.execute(sql:"INSERT INTO track_artists(track_id,artist_id) VALUES (?,1)",arguments:[track.id])
  }
  func processTrackAlbum(_ track:inout FullTrack,in db:Database) throws {
-  try db.execute(sql:"INSERT OR IGNORE INTO album_artists(album_id,artist_id) VALUES (?,1)",arguments:[track.id])
+  track.albumId = track.id
+  try rebuildAlbumArtists(albumIDs:[track.id],in:db)
+ }
+ func rebuildAlbumArtists(albumIDs:Set<Int64>,in db:Database) throws {
+  for id in albumIDs {
+   try db.execute(sql:"INSERT OR IGNORE INTO album_artists(album_id,artist_id) VALUES (?,1)",arguments:[id])
+  }
  }
  func interrupt() async throws {
   try await rebuildArtistAssociations(checkpoint:nil)
@@ -79,7 +86,7 @@ cat <<'SWIFT'
   let pool=try DatabasePool(path:CommandLine.arguments[1])
   try await pool.write { db in
    try db.execute(sql:"""
-    CREATE TABLE tracks (id INTEGER PRIMARY KEY, is_duplicate INTEGER DEFAULT 0);
+    CREATE TABLE tracks (id INTEGER PRIMARY KEY, album_id INTEGER, is_duplicate INTEGER DEFAULT 0);
     CREATE TABLE track_artists (track_id INTEGER PRIMARY KEY,artist_id INTEGER);
     CREATE TABLE album_artists (album_id INTEGER PRIMARY KEY,artist_id INTEGER);
     CREATE TABLE artists (id INTEGER PRIMARY KEY,total_tracks INTEGER,total_albums INTEGER);
@@ -88,8 +95,9 @@ cat <<'SWIFT'
     INSERT INTO background_migrations(identifier,progress) VALUES('v9_background_rebuild_artist_associations','{"offset":500}');
     WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<501)
     INSERT INTO tracks(id) SELECT x FROM seq;
+    UPDATE tracks SET album_id=1001 WHERE id=1;
     INSERT INTO track_artists SELECT id,1 FROM tracks WHERE id<=500;
-    INSERT INTO album_artists SELECT id,1 FROM tracks WHERE id<=500;
+    INSERT INTO album_artists SELECT coalesce(album_id,id),1 FROM tracks WHERE id<=500;
     """)
   }
   let manager=DatabaseManager(pool)
@@ -101,7 +109,8 @@ cat <<'SWIFT'
     let done=try Int.fetchOne(db,sql:"SELECT count(*) FROM background_migrations WHERE completed_at IS NOT NULL")
     let minID=try Int.fetchOne(db,sql:"SELECT min(track_id) FROM track_artists") ?? -1
     let albums=try AlbumArtist.fetchCount(db)
-    precondition(count==501 && minID==1 && albums==501 && done==1)
+    let ids=try Int64.fetchAll(db,sql:"SELECT album_id FROM tracks WHERE id IN (1,501) ORDER BY id")
+    precondition(ids == [1001,501] && count==501 && minID==1 && albums==501 && done==1)
     print(n==0 ? "legacy offset rebuild" : "fresh rebuild", "associations",count,"first",minID,"marked completed",done ?? -1)
    }
   }
@@ -112,12 +121,12 @@ cat <<'SWIFT'
     UPDATE background_migrations SET progress='{"offset":500}',completed_at=NULL;
     DELETE FROM tracks WHERE id=1;
     DELETE FROM track_artists WHERE track_id IN (1,2,501);
-    DELETE FROM album_artists WHERE album_id IN (1,2,501);
+    DELETE FROM album_artists WHERE album_id IN (1001,2,501);
     """)
   }
   try await manager.run()
   try await pool.read { db in
-   let linked=try Int.fetchOne(db,sql:"SELECT count(*) FROM tracks JOIN track_artists ON tracks.id=track_id JOIN album_artists ON tracks.id=album_id")
+   let linked=try Int.fetchOne(db,sql:"SELECT count(*) FROM tracks JOIN track_artists ON tracks.id=track_id JOIN album_artists ON tracks.album_id=album_artists.album_id")
    let done=try Int.fetchOne(db,sql:"SELECT count(*) FROM background_migrations WHERE completed_at IS NOT NULL")
    precondition(linked==500 && done==1)
    print("Legacy checkpoint rebuilt missing prefix and final track after deletion")

@@ -93,25 +93,15 @@ class LibraryManager: ObservableObject {
     // Database manager
     let databaseManager: DatabaseManager
 
-    // Keys for UserDefaults
-    internal enum UserDefaultsKeys {
-        static let autoScanInterval = "autoScanInterval"
-    }
-
+    private var lastAutoScanInterval: AutoScanInterval?
     private var autoScanInterval: AutoScanInterval {
-        let rawValue = userDefaults.string(forKey: UserDefaultsKeys.autoScanInterval) ?? AutoScanInterval.every60Minutes.rawValue
+        let rawValue = userDefaults.string(forKey: AppPreferences.Key.autoScanInterval) ?? AutoScanInterval.every60Minutes.rawValue
         return AutoScanInterval(rawValue: rawValue) ?? .every60Minutes
     }
 
     // MARK: - Initialization
-    init() {
-        do {
-            // Initialize database manager
-            databaseManager = try DatabaseManager()
-        } catch {
-            Logger.critical("Failed to initialize database: \(error)")
-            fatalError("Failed to initialize database: \(error)")
-        }
+    init(databaseManager: DatabaseManager = .preview, initialFolders: [Folder]? = nil) {
+        self.databaseManager = databaseManager
 
         // Observe database manager scanning state
         databaseManager.$isScanning
@@ -122,10 +112,8 @@ class LibraryManager: ObservableObject {
             .receive(on: DispatchQueue.main)
             .assign(to: &$scanStatusMessage)
 
-        loadMusicLibrary()
-        
-        pinnedItems = databaseManager.getPinnedItemsSync()
-        
+        loadMusicLibrary(initialFolders: initialFolders)
+
         Task {
             try? await Task.sleep(nanoseconds: TimeConstants.fiftyMilliseconds)
             
@@ -137,6 +125,7 @@ class LibraryManager: ObservableObject {
         Task {
             try? await Task.sleep(nanoseconds: TimeConstants.fiftyMilliseconds)
             guard await databaseManager.runPendingBackgroundMigrations() else { return }
+            await loadPinnedItems()
             await MainActor.run {
                 // Invalidate sidebar membership before publishing the refreshed counts.
                 refreshLibraryCategories()
@@ -144,7 +133,7 @@ class LibraryManager: ObservableObject {
             }
         }
 
-        // Observe auto-scan interval changes
+        lastAutoScanInterval = autoScanInterval
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(autoScanIntervalDidChange),
@@ -451,14 +440,14 @@ class LibraryManager: ObservableObject {
             pendingLibraryReload?.cancel()
             folderLocationTask?.cancel()
             searchUpdateTask?.cancel()
-            discoverLoadTask?.cancel()
+            invalidateDiscoverTracks()
             releaseStaleSecurityScopes(keeping: [])
             pinnedItems.removeAll()
+            Task { await loadPinnedItems() }
             pendingMergeRequest = nil
             folderTrackCounts.removeAll()
             cachedArtistEntities.removeAll()
             cachedAlbumEntities.removeAll()
-            discoverTracks.removeAll()
             searchResults.removeAll()
             globalSearchText = ""
             // Clear in-memory data
@@ -475,29 +464,15 @@ class LibraryManager: ObservableObject {
 
     @objc
     private func autoScanIntervalDidChange() {
-        let newInterval = autoScanInterval
-
-        enum LastInterval {
-            static var value: AutoScanInterval?
-            static var initialized = false
-        }
-
-        if !LastInterval.initialized {
-            LastInterval.value = newInterval
-            LastInterval.initialized = true
-            return
-        }
-
-        // Only proceed if the interval actually changed
-        guard LastInterval.value != newInterval else { return }
-        LastInterval.value = newInterval
-
-        // Check if the auto-scan interval specifically changed
         DispatchQueue.main.async { [weak self] in
-            self?.handleAutoScanIntervalChange()
+            guard let self else { return }
+            let interval = self.autoScanInterval
+            guard self.lastAutoScanInterval != interval else { return }
+            self.lastAutoScanInterval = interval
+            self.handleAutoScanIntervalChange()
         }
     }
-    
+
     @objc
     private func handleInitialScanStarted() {
         DispatchQueue.main.async {
@@ -541,7 +516,12 @@ class LibraryManager: ObservableObject {
     private func handleFoldersAddedToDatabase() {
         DispatchQueue.main.async {
             // Immediately load folders so UI knows folders exist
-            self.folders = self.databaseManager.getAllFolders()
+            do {
+                self.folders = try self.databaseManager.readFolders()
+            } catch {
+                Logger.error("Failed to reload added folders: \(error)")
+                return
+            }
             Logger.info("Folders loaded immediately after database insert: \(self.folders.count) folders")
         }
     }

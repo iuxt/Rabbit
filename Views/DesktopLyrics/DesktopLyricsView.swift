@@ -21,16 +21,16 @@ struct DesktopLyricsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var provider: DesktopLyricsLineProvider
 
-    @AppStorage("desktopLyricsClickThrough")
-    private var desktopLyricsClickThrough = false
+    @AppStorage(AppPreferences.Key.desktopLyricsClickThrough)
+    private var desktopLyricsClickThrough = AppPreferences.Default.desktopLyricsClickThrough
 
-    @AppStorage("desktopLyricsBackgroundOpacity")
-    private var desktopLyricsBackgroundOpacity = 1.0
+    @AppStorage(AppPreferences.Key.desktopLyricsBackgroundOpacity)
+    private var desktopLyricsBackgroundOpacity = AppPreferences.Default.desktopLyricsBackgroundOpacity
 
-    @AppStorage("desktopLyricsColor")
+    @AppStorage(AppPreferences.Key.desktopLyricsColor)
     private var desktopLyricsColor = DesktopLyricsColor.automatic
 
-    @AppStorage("desktopLyricsFontName")
+    @AppStorage(AppPreferences.Key.desktopLyricsFontName)
     private var desktopLyricsFontName = LyricsFontSettings.systemFontName
 
     @State private var window: NSWindow?

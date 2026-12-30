@@ -23,6 +23,7 @@ extension DatabaseManager {
         try createTrackArtistsTable(in: db)
         try createTrackGenresTable(in: db)
         try createPinnedItemsTable(in: db)
+        try createLibraryPreferences(in: db)
         try createArtistAliasesTable(in: db)
         try createAlbumAliasesTable(in: db)
         try createBackgroundMigrationsTable(in: db)
@@ -63,30 +64,6 @@ extension DatabaseManager {
             t.column("name", .text).notNull()
             t.column("normalized_name", .text).notNull()
             t.column("sort_name", .text)
-            t.column("artwork_data", .blob)
-
-            // External API metadata
-            t.column("bio", .text)
-            t.column("bio_source", .text)
-            t.column("bio_updated_at", .datetime)
-            t.column("image_url", .text)
-            t.column("image_source", .text)
-            t.column("image_updated_at", .datetime)
-
-            // External identifiers
-            t.column("discogs_id", .text)
-            t.column("musicbrainz_id", .text)
-            t.column("spotify_id", .text)
-            t.column("apple_music_id", .text)
-
-            // Additional metadata
-            t.column("country", .text)
-            t.column("formed_year", .integer)
-            t.column("disbanded_year", .integer)
-            t.column("genres", .text) // JSON array
-            t.column("websites", .text) // JSON array
-            t.column("members", .text) // JSON array
-
             // Stats
             t.column("total_tracks", .integer).notNull().defaults(to: 0).check { $0 >= 0 }
             t.column("total_albums", .integer).notNull().defaults(to: 0).check { $0 >= 0 }
@@ -104,34 +81,14 @@ extension DatabaseManager {
             t.column("title", .text).notNull()
             t.column("normalized_title", .text).notNull()
             t.column("sort_title", .text)
-            t.column("artwork_data", .blob)
 
             // Album metadata
             t.column("release_date", .text)
             t.column("release_year", .integer).check { $0 == nil || ($0 >= 1900 && $0 <= 2100) }
-            t.column("album_type", .text)
             t.column("total_tracks", .integer).check { $0 == nil || $0 >= 0 }
             t.column("total_discs", .integer).check { $0 == nil || $0 >= 0 }
 
-            // External API metadata
-            t.column("description", .text)
-            t.column("review", .text)
-            t.column("review_source", .text)
-            t.column("cover_art_url", .text)
-            t.column("thumbnail_url", .text)
-
-            // External identifiers
-            t.column("discogs_id", .text)
-            t.column("musicbrainz_id", .text)
-            t.column("spotify_id", .text)
-            t.column("apple_music_id", .text)
-
-            // Additional metadata
             t.column("label", .text)
-            t.column("catalog_number", .text)
-            t.column("barcode", .text)
-            t.column("genres", .text) // JSON array
-
             t.column("created_at", .datetime).notNull()
             t.column("updated_at", .datetime).notNull()
         }
@@ -180,7 +137,6 @@ extension DatabaseManager {
             t.column("file_size", .integer)
             t.column("date_added", .datetime).notNull()
             t.column("date_modified", .datetime)
-            t.column("track_artwork_data", .blob)
             t.column("play_count", .integer).notNull().defaults(to: 0)
             t.column("last_played_date", .datetime)
             
@@ -233,7 +189,6 @@ extension DatabaseManager {
             t.column("is_content_editable", .boolean).notNull()
             t.column("date_created", .datetime).notNull()
             t.column("date_modified", .datetime).notNull()
-            t.column("cover_artwork_data", .blob)
             t.column("smart_criteria", .text)
             t.column("sort_order", .integer).notNull().defaults(to: 0)
         }
@@ -278,12 +233,11 @@ extension DatabaseManager {
     static func createPinnedItemsTable(in db: Database) throws {
         try db.createTableIfNotExists("pinned_items") { t in
             t.autoIncrementedPrimaryKey("id")
-            t.column("item_type", .text).notNull() // "library" or "playlist"
+            t.column("item_type", .text).notNull() // library, folder, or playlist
             t.column("filter_type", .text) // For library items: artists, albums, etc.
             t.column("filter_value", .text) // The specific artist/album name
-            t.column("entity_id", .text) // UUID for entities (optional)
-            t.column("artist_id", .integer) // Database ID for artist (optional)
-            t.column("album_id", .integer) // Database ID for album (optional)
+            t.column("artist_id", .integer).references("artists", onDelete: .cascade)
+            t.column("album_id", .integer).references("albums", onDelete: .cascade)
             t.column("playlist_id", .text) // For playlist items
             t.column("display_name", .text).notNull()
             t.column("subtitle", .text) // For albums, shows artist name
@@ -293,6 +247,19 @@ extension DatabaseManager {
         Logger.info("Created `pinned_items` table")
     }
     
+    // Playlist identities belong to the library. M3U files have no playlists row.
+    static func createLibraryPreferences(in db: Database) throws {
+        try db.createTableIfNotExists("playlist_locations") { t in
+            t.column("path", .text).notNull().primaryKey()
+            t.column("playlist_id", .text).notNull()
+        }
+        try db.createTableIfNotExists("playlist_preferences") { t in
+            t.column("playlist_id", .text).notNull().primaryKey()
+            t.column("sort_field", .text)
+            t.column("ascending", .boolean)
+        }
+    }
+
     // MARK: - Artist Aliases Table
     // Maps a normalized old artist name to the canonical artist it was merged into, so
     // merges survive re-ingestion. Machine-local, excluded from data export.
@@ -307,7 +274,7 @@ extension DatabaseManager {
     }
 
     // MARK: - Album Aliases Table
-    // Maps a normalized album key (title|primary-artist) to the canonical album it was
+    // Maps a length-prefixed title and primary artist to the canonical album it was
     // merged into. Same durability role as `artist_aliases`.
     static func createAlbumAliasesTable(in db: Database) throws {
         try db.createTableIfNotExists("album_aliases") { t in
@@ -440,9 +407,7 @@ extension DatabaseManager {
     // MARK: - Create All Indices
     static func createIndices(in db: Database) throws {
         // Tracks table indices
-        try db.createIndexIfNotExists(name: "idx_tracks_album_id", table: "tracks", columns: ["album_id"])
         try db.createIndexIfNotExists(name: "idx_tracks_artist", table: "tracks", columns: ["artist"])
-        try db.createIndexIfNotExists(name: "idx_tracks_album", table: "tracks", columns: ["album"])
         try db.createIndexIfNotExists(name: "idx_tracks_composer", table: "tracks", columns: ["composer"])
         try db.createIndexIfNotExists(name: "idx_tracks_genre", table: "tracks", columns: ["genre"])
         try db.createIndexIfNotExists(name: "idx_tracks_year", table: "tracks", columns: ["year"])
@@ -454,7 +419,6 @@ extension DatabaseManager {
 
         // Duplicate tracking indices
         try db.createIndexIfNotExists(name: "idx_tracks_primary_track_id", table: "tracks", columns: ["primary_track_id"])
-        try db.createIndexIfNotExists(name: "idx_tracks_is_duplicate", table: "tracks", columns: ["is_duplicate"])
         try db.createIndexIfNotExists(name: "idx_tracks_duplicate_group_id", table: "tracks", columns: ["duplicate_group_id"])
         
         // Composite indices for duplicate-aware category queries
@@ -489,21 +453,15 @@ extension DatabaseManager {
 
         // Albums table indices
         try db.createIndexIfNotExists(name: "idx_albums_title_year", table: "albums", columns: ["normalized_title", "release_year"])
-        try db.createIndexIfNotExists(name: "idx_albums_normalized_title", table: "albums", columns: ["normalized_title"])
         try db.createIndexIfNotExists(name: "idx_albums_release_year", table: "albums", columns: ["release_year"])
                 
         // Album artists junction table indices
-        try db.createIndexIfNotExists(name: "idx_album_artists_album_id", table: "album_artists", columns: ["album_id"])
         try db.createIndexIfNotExists(name: "idx_album_artists_artist_id", table: "album_artists", columns: ["artist_id"])
         
         try createLibraryLookupIndices(in: db)
 
-        // Playlist tracks index
-        try db.createIndexIfNotExists(name: "idx_playlist_tracks_playlist_id", table: "playlist_tracks", columns: ["playlist_id"])
-
         // Junction table indices
         try db.createIndexIfNotExists(name: "idx_track_artists_artist_id", table: "track_artists", columns: ["artist_id"])
-        try db.createIndexIfNotExists(name: "idx_track_artists_track_id", table: "track_artists", columns: ["track_id"])
         
         // Composite index for role-based queries
         try db.createIndexIfNotExists(
@@ -516,7 +474,8 @@ extension DatabaseManager {
         
         // Pinned items indices
         try db.createIndexIfNotExists(name: "idx_pinned_items_sort_order", table: "pinned_items", columns: ["sort_order"])
-        try db.createIndexIfNotExists(name: "idx_pinned_items_item_type", table: "pinned_items", columns: ["item_type"])
+
+        try createLibraryIntegrityIndices(in: db)
 
         // Merge alias indices for re-pointing aliases when a canonical entity is merged
         try db.createIndexIfNotExists(name: "idx_artist_aliases_canonical", table: "artist_aliases", columns: ["canonical_artist_id"])
@@ -525,6 +484,24 @@ extension DatabaseManager {
         Logger.info("Created column indices")
     }
     
+    static func createLibraryIntegrityIndices(in db: Database) throws {
+        try db.execute(sql: """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_album_single_primary
+                ON album_artists(album_id) WHERE role = 'primary';
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_pin_album
+                ON pinned_items(album_id) WHERE album_id IS NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_pin_filter
+                ON pinned_items(filter_type, filter_value) WHERE item_type = 'library' AND album_id IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_pin_folder
+                ON pinned_items(filter_value) WHERE item_type = 'folder';
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_pin_playlist
+                ON pinned_items(playlist_id COLLATE NOCASE) WHERE item_type = 'playlist';
+            CREATE INDEX IF NOT EXISTS idx_playlist_tracks_position ON playlist_tracks(playlist_id, position);
+            CREATE INDEX IF NOT EXISTS idx_tracks_play_count ON tracks(play_count);
+            CREATE INDEX IF NOT EXISTS idx_tracks_last_played ON tracks(last_played_date);
+            """)
+    }
+
     static func createLibraryLookupIndices(in db: Database) throws {
         try db.execute(sql: """
             CREATE INDEX IF NOT EXISTS idx_album_artists_primary

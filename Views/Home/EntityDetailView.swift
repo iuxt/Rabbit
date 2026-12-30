@@ -57,7 +57,6 @@ struct EntityDetailView: View {
     @State private var selectedTrackID: UUID?
     @State private var isLoading = true
     @State private var trackLoadTask: Task<Void, Never>?
-    @State private var artistBio: String?
     @State private var gradientColors: [Color] = []
     @State private var resolvedArtworkData: Data?
     @State private var artistImageData: Data?
@@ -72,10 +71,10 @@ struct EntityDetailView: View {
         self.pinnedItem = pinnedItem
     }
 
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
 
-    @AppStorage("trackTableRowSize")
+    @AppStorage(AppPreferences.Key.trackTableRowSize)
     private var trackTableRowSize: TableRowSize = .expanded
 
     @Environment(\.colorScheme)
@@ -301,14 +300,6 @@ struct EntityDetailView: View {
                 .fontWeight(.bold)
                 .lineLimit(2)
 
-            if let bio = artistBio, !bio.isEmpty {
-                Text(bio)
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
-                    .help(bio)
-            }
-
             trackStats()
         }
     }
@@ -523,7 +514,7 @@ extension EntityDetailView {
         let album = entity as? AlbumEntity
         let pin = pinnedItem
         trackLoadTask = Task { @MainActor in
-            let (tracks, bio) = await Task.detached(priority: .userInitiated) {
+            let tracks = await Task.detached(priority: .userInitiated) {
                 let tracks: [Track]
                 if let pin {
                     tracks = database.getTracksForPinnedItem(pin)
@@ -534,10 +525,9 @@ extension EntityDetailView {
                 } else {
                     tracks = []
                 }
-                return (tracks, artist.flatMap { database.getArtistBio(for: $0) })
+                return tracks
             }.value
             guard !Task.isCancelled else { return }
-            artistBio = bio
             applyTracks(tracks)
         }
     }
@@ -553,7 +543,7 @@ extension EntityDetailView {
                 KeyPathComparator(\Track.sortableDiscNumber, order: .forward),
                 KeyPathComparator(\Track.sortableTrackNumber, order: .forward)
             ]
-        } else if let savedSort = UserDefaults.standard.dictionary(forKey: "trackTableSortOrder"),
+        } else if let savedSort = UserDefaults.standard.dictionary(forKey: AppPreferences.Key.trackTableSortOrder),
                   let key = savedSort["key"] as? String,
                   let ascending = savedSort["ascending"] as? Bool,
                   let field = TrackSortField.from(storageKey: key) {

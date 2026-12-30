@@ -5,73 +5,73 @@ struct AppearanceTabView: View {
     @EnvironmentObject private var localizationSettings: LocalizationSettings
     @ObservedObject private var lyricsScriptSettings = LyricsScriptSettings.shared
 
-    @AppStorage("colorMode")
+    @AppStorage(AppPreferences.Key.colorMode)
     private var colorMode: ColorMode = .auto
 
-    @AppStorage("showFoldersTab")
-    private var showFoldersTab = true
+    @AppStorage(AppPreferences.Key.showFoldersTab)
+    private var showFoldersTab = AppPreferences.Default.showFoldersTab
 
-    @AppStorage("showTrackTechnicalInfo")
-    private var showTrackTechnicalInfo = true
+    @AppStorage(AppPreferences.Key.showTrackTechnicalInfo)
+    private var showTrackTechnicalInfo = AppPreferences.Default.showTrackTechnicalInfo
 
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
 
-    @AppStorage("playerBarBackgroundStyle")
+    @AppStorage(AppPreferences.Key.playerBarBackgroundStyle)
     private var playerBarBackgroundStyle: PlayerBarBackgroundStyle = .fullWidth
 
-    @AppStorage("tintPlaybackControls")
-    private var tintPlaybackControls = true
+    @AppStorage(AppPreferences.Key.tintPlaybackControls)
+    private var tintPlaybackControls = AppPreferences.Default.tintPlaybackControls
 
-    @AppStorage("tintNowPlayingBackground")
-    private var tintNowPlayingBackground = true
+    @AppStorage(AppPreferences.Key.tintNowPlayingBackground)
+    private var tintNowPlayingBackground = AppPreferences.Default.tintNowPlayingBackground
 
-    @AppStorage("miniPlayerAlwaysOnTop")
-    private var miniPlayerAlwaysOnTop = false
+    @AppStorage(AppPreferences.Key.miniPlayerAlwaysOnTop)
+    private var miniPlayerAlwaysOnTop = AppPreferences.Default.miniPlayerAlwaysOnTop
 
-    @AppStorage("menuBarLyricsEnabled")
-    private var menuBarLyricsEnabled = false
+    @AppStorage(AppPreferences.Key.menuBarLyricsEnabled)
+    private var menuBarLyricsEnabled = AppPreferences.Default.menuBarLyricsEnabled
 
-    @AppStorage("menuBarLyricsWidth")
-    private var menuBarLyricsWidth = 200.0
+    @AppStorage(AppPreferences.Key.menuBarLyricsWidth)
+    private var menuBarLyricsWidth = AppPreferences.Default.menuBarLyricsWidth
 
-    @AppStorage("menuBarLyricsScroll")
-    private var menuBarLyricsScroll = true
+    @AppStorage(AppPreferences.Key.menuBarLyricsScroll)
+    private var menuBarLyricsScroll = AppPreferences.Default.menuBarLyricsScroll
 
-    @AppStorage("menuBarLyricsShowTrack")
-    private var menuBarLyricsShowTrack = true
+    @AppStorage(AppPreferences.Key.menuBarLyricsShowTrack)
+    private var menuBarLyricsShowTrack = AppPreferences.Default.menuBarLyricsShowTrack
 
-    @AppStorage("desktopLyricsEnabled")
-    private var desktopLyricsEnabled = false
+    @AppStorage(AppPreferences.Key.desktopLyricsEnabled)
+    private var desktopLyricsEnabled = AppPreferences.Default.desktopLyricsEnabled
 
-    @AppStorage("desktopLyricsClickThrough")
-    private var desktopLyricsClickThrough = false
+    @AppStorage(AppPreferences.Key.desktopLyricsClickThrough)
+    private var desktopLyricsClickThrough = AppPreferences.Default.desktopLyricsClickThrough
 
-    @AppStorage("desktopLyricsBackgroundOpacity")
-    private var desktopLyricsBackgroundOpacity = 1.0
+    @AppStorage(AppPreferences.Key.desktopLyricsBackgroundOpacity)
+    private var desktopLyricsBackgroundOpacity = AppPreferences.Default.desktopLyricsBackgroundOpacity
 
-    @AppStorage("desktopLyricsColor")
+    @AppStorage(AppPreferences.Key.desktopLyricsColor)
     private var desktopLyricsColor = DesktopLyricsColor.automatic
 
-    @AppStorage("desktopLyricsFontName")
+    @AppStorage(AppPreferences.Key.desktopLyricsFontName)
     private var desktopLyricsFontName = LyricsFontSettings.systemFontName
 
     @AppStorage(DesktopLyricsWindowManager.scaleKey)
     private var desktopLyricsWindowScale = 1.0
 
-    @AppStorage("immersiveLyricsFontName")
+    @AppStorage(AppPreferences.Key.immersiveLyricsFontName)
     private var immersiveLyricsFontName = LyricsFontSettings.systemFontName
 
-    @AppStorage("immersiveLyricsFontSize")
-    private var immersiveLyricsFontSize = 20.0
+    @AppStorage(AppPreferences.Key.immersiveLyricsFontSize)
+    private var immersiveLyricsFontSize = AppPreferences.Default.immersiveLyricsFontSize
 
-    @AppStorage("sidePanelLyricsFontName")
+    @AppStorage(AppPreferences.Key.sidePanelLyricsFontName)
     private var sidePanelLyricsFontName = LyricsFontSettings.systemFontName
 
-    @AppStorage("sidePanelLyricsHighlight")
-    private var sidePanelLyricsHighlight = true
+    @AppStorage(AppPreferences.Key.sidePanelLyricsHighlight)
+    private var sidePanelLyricsHighlight = AppPreferences.Default.sidePanelLyricsHighlight
 
-    @AppStorage("sidePanelLyricsFontSize")
+    @AppStorage(AppPreferences.Key.sidePanelLyricsFontSize)
     private var sidePanelLyricsFontSize = LyricsFontSettings.sidePanelFontSize
 
     @State private var showTrackInfoHelp = false

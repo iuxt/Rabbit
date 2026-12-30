@@ -6,8 +6,7 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
     let itemType: ItemType
     let filterType: LibraryFilterType?
     let filterValue: String?
-    let entityId: UUID?
-    let artistId: Int64?
+    var artistId: Int64?
     let albumId: Int64?
     let playlistId: UUID?
     var displayName: String
@@ -28,7 +27,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
         self.itemType = .library
         self.filterType = filterType
         self.filterValue = filterValue
-        self.entityId = nil
         self.artistId = nil
         self.albumId = albumId
         self.playlistId = nil
@@ -39,12 +37,11 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
     }
 
     // For artist entities
-    init(artistEntity: ArtistEntity, artistId: Int64? = nil) {
+    init(artistEntity: ArtistEntity) {
         self.itemType = .library
         self.filterType = .artists
         self.filterValue = artistEntity.name
-        self.entityId = artistEntity.id
-        self.artistId = artistId
+        self.artistId = nil
         self.albumId = nil
         self.playlistId = nil
         self.displayName = artistEntity.name
@@ -58,7 +55,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
         self.itemType = .library
         self.filterType = .albums
         self.filterValue = albumEntity.name
-        self.entityId = albumEntity.id
         self.artistId = nil
         self.albumId = albumEntity.albumId
         self.playlistId = nil
@@ -73,7 +69,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
         self.itemType = .folder
         self.filterType = nil
         self.filterValue = folderPath
-        self.entityId = nil
         self.artistId = nil
         self.albumId = nil
         self.playlistId = nil
@@ -88,7 +83,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
         self.itemType = .playlist
         self.filterType = nil
         self.filterValue = nil
-        self.entityId = nil
         self.artistId = nil
         self.albumId = nil
         self.playlistId = playlist.id
@@ -107,7 +101,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
         static let itemType = Column("item_type")
         static let filterType = Column("filter_type")
         static let filterValue = Column("filter_value")
-        static let entityId = Column("entity_id")
         static let artistId = Column("artist_id")
         static let albumId = Column("album_id")
         static let playlistId = Column("playlist_id")
@@ -132,12 +125,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
 
         filterValue = row[Columns.filterValue]
 
-        if let entityIdString: String = row[Columns.entityId] {
-            entityId = UUID(uuidString: entityIdString)
-        } else {
-            entityId = nil
-        }
-
         artistId = row[Columns.artistId]
         albumId = row[Columns.albumId]
 
@@ -160,7 +147,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
         container[Columns.itemType] = itemType.rawValue
         container[Columns.filterType] = filterType?.rawValue
         container[Columns.filterValue] = filterValue
-        container[Columns.entityId] = entityId?.uuidString
         container[Columns.artistId] = artistId
         container[Columns.albumId] = albumId
         container[Columns.playlistId] = playlistId?.uuidString
@@ -180,12 +166,6 @@ struct PinnedItem: Identifiable, FetchableRecord, PersistableRecord {
     func matches(entity: any Entity) -> Bool {
         guard itemType == .library else { return false }
         
-        // First try to match by entity ID if available
-        if let entityId = entityId, entityId == entity.id {
-            return true
-        }
-        
-        // Then try to match by name and type
         if let filterType = filterType {
             switch filterType {
             case .artists:
@@ -221,7 +201,6 @@ extension PinnedItem: Equatable {
         lhs.itemType == rhs.itemType &&
         lhs.filterType == rhs.filterType &&
         lhs.filterValue == rhs.filterValue &&
-        lhs.entityId == rhs.entityId &&
         lhs.artistId == rhs.artistId &&
         lhs.albumId == rhs.albumId &&
         lhs.playlistId == rhs.playlistId &&

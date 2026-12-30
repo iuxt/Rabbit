@@ -50,26 +50,12 @@ extension PlaylistManager {
     
     /// Get tracks for a pinned playlist item
     func getTracksForPinnedPlaylist(_ item: PinnedItem) -> [Track] {
-        guard let manager = libraryManager else { return [] }
-        
-        // Only handle playlist items here
         guard item.itemType == .playlist,
-              let playlistId = item.playlistId else { return [] }
-        
-        // Find the playlist in memory
-        if let playlist = playlists.first(where: { $0.id == playlistId }) {
-            if playlist.type == .smart {
-                // Handle smart playlists using in-memory data
-                return getSmartPlaylistTracks(playlist)
-            } else {
-                // For regular playlists, get from database
-                return manager.databaseManager.getTracksForPinnedItem(item)
-            }
-        }
-        
-        return []
+              let id = item.playlistId,
+              let playlist = playlists.first(where: { $0.id == id }) else { return [] }
+        return playlist.type == .smart ? getSmartPlaylistTracks(playlist) : playlist.tracks
     }
-    
+
     /// Create context menu item for playlist pinning
     func createPinContextMenuItem(for playlist: Playlist) -> ContextMenuItem {
         let isPinned = isPlaylistPinned(playlist)
@@ -90,6 +76,7 @@ extension PlaylistManager {
     
     /// Handle playlist deletion - remove from pinned items if needed
     func handlePlaylistDeletionForPinnedItems(_ playlistId: UUID) async {
+        PlaylistSortManager.shared.remove(playlistId)
         guard let manager = libraryManager else { return }
         
         // Check if this playlist is pinned

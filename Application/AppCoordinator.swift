@@ -26,9 +26,11 @@ class AppCoordinator: ObservableObject {
     // MARK: - Initialization
     
     @MainActor
-    init() {
+    init(databaseManager: DatabaseManager = .preview, initialFolders: [Folder]? = nil) {
         // Initialize managers
-        libraryManager = LibraryManager()
+        libraryManager = LibraryManager(databaseManager: databaseManager, initialFolders: initialFolders)
+        let database = libraryManager.databaseManager
+        PlaylistSortManager.shared.configure(database.initialPlaylistPreferences, persist: database.savePlaylistPreference)
         playlistManager = PlaylistManager()
         
         // Create audio player with dependencies

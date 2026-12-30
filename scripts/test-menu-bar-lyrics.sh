@@ -264,7 +264,7 @@ class LibraryManager {
     }
 }
 SWIFT
-xcrun swiftc Models/Core/{Lyrics,PlaybackProgressState}.swift Core/{DesktopLyricsLineSelection,KaraokeTiming}.swift \
+xcrun swiftc Utilities/AppPreferences.swift Models/Core/{Lyrics,PlaybackProgressState}.swift Core/{DesktopLyricsLineSelection,KaraokeTiming}.swift \
     Core/Lyrics/TrackLyricsLineSelection.swift Views/DesktopLyrics/DesktopLyricsLineProvider.swift \
     Views/Components/MenuBarLyricsRenderer.swift "$tmp_dir"/*.swift -o "$tmp_dir/Test"
 "$tmp_dir/Test"

@@ -10,7 +10,7 @@ struct FoldersView: View {
     @State private var folderTracks: [Track] = []
     @State private var trackTableSortOrder = [KeyPathComparator(\Track.title)]
 
-    @AppStorage("trackTableRowSize")
+    @AppStorage(AppPreferences.Key.trackTableRowSize)
     private var trackTableRowSize: TableRowSize = .expanded
 
     var body: some View {

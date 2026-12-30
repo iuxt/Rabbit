@@ -11,8 +11,8 @@ struct TrackDetailView: View {
     @State private var fullTrackLoadTask: Task<Void, Never>?
     @State private var fullTrackLoadGeneration: UInt64 = 0
 
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
 
     @EnvironmentObject var libraryManager: LibraryManager
     @Environment(\.colorScheme)

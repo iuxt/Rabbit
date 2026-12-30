@@ -16,19 +16,28 @@ class DatabaseManager: ObservableObject {
 
     let dbQueue: DatabasePool
     private let dbPath: String
+    let initialPlaylistPreferences: [UUID: PlaylistSortPreference]
     private var lastStatusUpdateTime: Date = .distantPast
     private let statusUpdateInterval: TimeInterval = 0.5
 
     // MARK: - Initialization
 
-    init() throws {
-        let paths = AppDataPaths.current
+    /// SwiftUI previews have their own transient database, never a real library.
+    static let preview = try! DatabaseManager(
+        paths: AppDataPaths(support: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                            bundleID: "preview"),
+        defaults: nil
+    )
+
+    init(paths: AppDataPaths = .current, defaults: UserDefaults? = .standard) throws {
         try FileManager.default.createDirectory(at: paths.directory, withIntermediateDirectories: true)
         dbPath = paths.database.path
         dbQueue = try Self.makePool(path: dbPath)
 
         // Use migration system for both new and existing databases
         try DatabaseMigrator.migrate(dbQueue)
+        let pool = dbQueue
+        initialPlaylistPreferences = try defaults.map { try Self.loadPlaylistPreferences(from: pool, defaults: $0) } ?? [:]
     }
 
     static func makePool(path: String) throws -> DatabasePool {

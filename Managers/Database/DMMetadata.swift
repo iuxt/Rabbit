@@ -67,20 +67,4 @@ extension DatabaseManager {
         if track.duration <= 0 { track.duration = previousDuration }
         return true
     }
-
-    // MARK: - Artist Info Lookup
-
-    func getArtistBio(for artistName: String) -> String? {
-        do {
-            return try dbQueue.read { db in
-                try Artist
-                    .filter(Artist.Columns.name == artistName)
-                    .fetchOne(db)?
-                    .bio
-            }
-        } catch {
-            Logger.error("Failed to get artist bio: \(error)")
-            return nil
-        }
-    }
 }

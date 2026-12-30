@@ -115,7 +115,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
     var tracks: [Track]
     var dateCreated: Date
     var dateModified: Date
-    var coverArtworkData: Data?
     let type: PlaylistType
     var trackCount: Int = 0
     var sortOrder: Int = 0
@@ -127,13 +126,12 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
     // MARK: - Regular Initializers
     
     // Regular playlist initializer
-    init(name: String, tracks: [Track] = [], coverArtworkData: Data? = nil, fileBacking: PlaylistFileBacking? = nil) {
+    init(name: String, tracks: [Track] = [], fileBacking: PlaylistFileBacking? = nil) {
         self.id = UUID()
         self.name = name
         self.tracks = tracks
         self.dateCreated = Date()
         self.dateModified = Date()
-        self.coverArtworkData = coverArtworkData
         self.type = .regular
         self.isUserEditable = true
         self.isContentEditable = true
@@ -148,37 +146,10 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         self.tracks = []
         self.dateCreated = Date()
         self.dateModified = Date()
-        self.coverArtworkData = nil
         self.type = .smart
         self.isUserEditable = isUserEditable
         self.isContentEditable = false  // Smart playlists auto-manage their content
         self.smartCriteria = criteria
-        self.fileBacking = nil
-    }
-    
-    // Database restoration initializer
-    init(
-        id: UUID,
-        name: String,
-        tracks: [Track],
-        dateCreated: Date,
-        dateModified: Date,
-        coverArtworkData: Data?,
-        type: PlaylistType,
-        isUserEditable: Bool,
-        isContentEditable: Bool,
-        smartCriteria: SmartPlaylistCriteria?
-    ) {
-        self.id = id
-        self.name = name
-        self.tracks = tracks
-        self.dateCreated = dateCreated
-        self.dateModified = dateModified
-        self.coverArtworkData = coverArtworkData
-        self.type = type
-        self.isUserEditable = isUserEditable
-        self.isContentEditable = isContentEditable
-        self.smartCriteria = smartCriteria
         self.fileBacking = nil
     }
     
@@ -195,7 +166,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         static let isContentEditable = Column("is_content_editable")
         static let dateCreated = Column("date_created")
         static let dateModified = Column("date_modified")
-        static let coverArtworkData = Column("cover_artwork_data")
         static let smartCriteria = Column("smart_criteria")
         static let sortOrder = Column("sort_order")
     }
@@ -209,7 +179,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         isContentEditable = row[Columns.isContentEditable]
         dateCreated = row[Columns.dateCreated]
         dateModified = row[Columns.dateModified]
-        coverArtworkData = row[Columns.coverArtworkData]
         sortOrder = row[Columns.sortOrder]
         
         // Parse smart criteria
@@ -234,7 +203,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         container[Columns.isContentEditable] = isContentEditable
         container[Columns.dateCreated] = dateCreated
         container[Columns.dateModified] = dateModified
-        container[Columns.coverArtworkData] = coverArtworkData
         container[Columns.sortOrder] = sortOrder
         
         // Encode smart criteria as JSON
@@ -314,17 +282,11 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
     }
     
     var artworkData: Data? {
-        if let customCover = coverArtworkData {
-            return customCover
-        }
         let selectedIDs = collageCandidateTracks().compactMap { $0.trackId }
         return PlaylistArtworkCache.shared.getCachedArtwork(for: id, currentTrackIDs: selectedIDs)
     }
 
     func warmArtworkCacheIfNeeded() async -> Data? {
-        if let customCover = coverArtworkData {
-            return customCover
-        }
         let candidateIDs = collageCandidateTracks().compactMap { $0.trackId }
         let selected = await collageArtworkItems()
         if let cached = PlaylistArtworkCache.shared.getCachedArtwork(for: id, currentTrackIDs: candidateIDs) {
@@ -346,9 +308,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
     /// since it's evaluated on every `body` pass; the cache check inside
     /// `warmArtworkCacheIfNeeded` still skips the actual render when the cover is unchanged.
     var artworkSignature: String {
-        if coverArtworkData != nil {
-            return "\(id)-custom"
-        }
         var digest: Int64 = 0
         for track in tracks {
             if let trackId = track.trackId { digest = digest &+ trackId }

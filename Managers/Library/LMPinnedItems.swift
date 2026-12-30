@@ -48,14 +48,8 @@ extension LibraryManager {
     
     /// Pin an artist entity (from entity view)
     func pinArtistEntity(_ artist: ArtistEntity) async {
-        // Try to find the artist in the database to get its ID
-        let artistId = databaseManager.getArtistId(for: artist.name)
-        
-        let pinnedItem = PinnedItem(
-            artistEntity: artist,
-            artistId: artistId
-        )
-        
+        let pinnedItem = PinnedItem(artistEntity: artist)
+
         do {
             try await databaseManager.savePinnedItem(pinnedItem)
             await loadPinnedItems()

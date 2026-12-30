@@ -113,7 +113,7 @@ struct Track {
 struct Folder { var url: URL }
 
 struct Playlist { var id = UUID(); var name: String; var tracks: [Track]; var fileBacking: PlaylistFileBacking? = nil; var trackCount = 0; var dateModified = Date() }
-class DatabaseManager { var byPath: [String: Track] = [:]; func matchPlaylistPaths(_ entries: [[String]]) async -> [Int: Track] {
+class DatabaseManager { func playlistLocations() async throws -> [String:UUID] { [:] }; var byPath: [String: Track] = [:]; func matchPlaylistPaths(_ entries: [[String]]) async -> [Int: Track] {
  var matches: [Int: Track] = [:]
  for (i, paths) in entries.enumerated() {
   matches[i] = paths.lazy.compactMap { self.findTrackByPath($0) }.first
@@ -428,26 +428,27 @@ enum Logger { static func error(_ value: String) { fatalError(value) }; static f
 }
 ''')
 PYTHON
-swiftc -parse-as-library "$test_dir/Routing.swift" -o "$test_dir/routing-test"
+swiftc -parse-as-library Utilities/AppPreferences.swift "$test_dir/Routing.swift" -o "$test_dir/routing-test"
 "$test_dir/routing-test"
 
-# Exercise sort preferences in an isolated defaults domain.
-cat > "$test_dir/sort.swift" <<'SWIFT'
-import SwiftUI
+# Exercise the synchronous UI cache against an isolated persistence spy.
+cat > "$test_dir/Sort.swift" <<'SWIFT'
+import Foundation
 enum TrackSortField: String { case title, dateAdded }
-let suite = "Rabbit.PlaylistSortTest." + UUID().uuidString
-let testDefaults = UserDefaults(suiteName: suite)!
-defer { testDefaults.removePersistentDomain(forName: suite) }
-SWIFT
-sed -e 's/UserDefaults.standard/testDefaults/g' -e '/@AppStorage/s/")/", store: testDefaults)/' \
-    Managers/PlaylistSortManager.swift >> "$test_dir/sort.swift"
-cat >> "$test_dir/sort.swift" <<'SWIFT'
-let playlist = UUID(), initial = PlaylistSortManager()
-initial.setSortField(.title, for: playlist)
-initial.setSortAscending(false, for: playlist)
-for _ in 0..<2 {
+@main struct Test {
+ @MainActor static func main() {
+    let playlist = UUID(), initial = PlaylistSortManager()
+    var values: [UUID: PlaylistSortPreference] = [:]
+    initial.configure(values) { values[$0] = $1 }
+    initial.setSortField(.title, for: playlist)
+    initial.setSortAscending(false, for: playlist)
     let reloaded = PlaylistSortManager()
+    reloaded.configure(values) { values[$0] = $1 }
     precondition(reloaded.getSortField(for: playlist) == .title && !reloaded.getSortAscending(for: playlist))
+    reloaded.remove(playlist)
+    precondition(values.isEmpty && !reloaded.hasSortPreference(for: playlist))
+ }
 }
 SWIFT
-swift "$test_dir/sort.swift"
+swiftc -parse-as-library Managers/PlaylistSortManager.swift "$test_dir/Sort.swift" -o "$test_dir/sort-test"
+"$test_dir/sort-test"

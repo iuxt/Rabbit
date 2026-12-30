@@ -53,18 +53,18 @@ struct ImmersiveView: View {
     @Environment(\.colorScheme)
     private var colorScheme
 
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
-    @AppStorage("tintPlaybackControls")
-    private var tintPlaybackControls = true
-    @AppStorage("tintNowPlayingBackground")
-    private var tintNowPlayingBackground = true
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
+    @AppStorage(AppPreferences.Key.tintPlaybackControls)
+    private var tintPlaybackControls = AppPreferences.Default.tintPlaybackControls
+    @AppStorage(AppPreferences.Key.tintNowPlayingBackground)
+    private var tintNowPlayingBackground = AppPreferences.Default.tintNowPlayingBackground
 
-    @AppStorage("immersiveLyricsFontName")
+    @AppStorage(AppPreferences.Key.immersiveLyricsFontName)
     private var immersiveLyricsFontName = LyricsFontSettings.systemFontName
 
-    @AppStorage("immersiveLyricsFontSize")
-    private var immersiveLyricsFontSize = 20.0
+    @AppStorage(AppPreferences.Key.immersiveLyricsFontSize)
+    private var immersiveLyricsFontSize = AppPreferences.Default.immersiveLyricsFontSize
 
     @AppStorage(immersivePanelStateKey)
     private var panel: ImmersivePanel = .lyrics

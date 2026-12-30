@@ -1777,7 +1777,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// - Parameter enabled: true to enable, false to disable
     func setStereoWidening(enabled: Bool) {
         audioPlayer.setStereoWidening(enabled: enabled)
-        UserDefaults.standard.set(enabled, forKey: "stereoWideningEnabled")
+        UserDefaults.standard.set(enabled, forKey: AppPreferences.Key.stereoWideningEnabled)
         Logger.info("Stereo widening \(enabled ? "enabled" : "disabled") via PlaybackManager")
     }
 
@@ -1791,7 +1791,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// - Parameter enabled: true to enable, false to disable
     func setEQEnabled(_ enabled: Bool) {
         audioPlayer.setEQEnabled(enabled)
-        UserDefaults.standard.set(enabled, forKey: "eqEnabled")
+        UserDefaults.standard.set(enabled, forKey: AppPreferences.Key.eqEnabled)
         Logger.info("EQ \(enabled ? "enabled" : "disabled") via PlaybackManager")
     }
 
@@ -1808,7 +1808,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         if preset != .flat && !audioPlayer.isEQEnabled() {
             setEQEnabled(true)
         }
-        UserDefaults.standard.set(preset.rawValue, forKey: "eqPreset")
+        UserDefaults.standard.set(preset.rawValue, forKey: AppPreferences.Key.eqPreset)
         Logger.info("Applied EQ preset: \(preset.displayName) via PlaybackManager")
     }
 
@@ -1824,8 +1824,8 @@ final class PlaybackManager: NSObject, ObservableObject {
         if !audioPlayer.isEQEnabled() {
             setEQEnabled(true)
         }
-        UserDefaults.standard.set(gains, forKey: "customEQGains")
-        UserDefaults.standard.set("custom", forKey: "eqPreset")
+        UserDefaults.standard.set(gains, forKey: AppPreferences.Key.customEQGains)
+        UserDefaults.standard.set("custom", forKey: AppPreferences.Key.eqPreset)
         Logger.info("Applied custom EQ gains via PlaybackManager")
     }
     
@@ -1833,7 +1833,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// - Parameter gain: Gain value in dB, range -12 to +12
     func setPreamp(_ gain: Float) {
         audioPlayer.setPreamp(gain)
-        UserDefaults.standard.set(gain, forKey: "preampGain")
+        UserDefaults.standard.set(gain, forKey: AppPreferences.Key.preampGain)
         Logger.info("Preamp set to \(gain) dB via PlaybackManager")
     }
 
@@ -2303,7 +2303,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Restore audio effects settings from UserDefaults
     private func restoreAudioEffectsSettings() {
         // Restore stereo widening
-        let stereoWideningEnabled = UserDefaults.standard.bool(forKey: "stereoWideningEnabled")
+        let stereoWideningEnabled = UserDefaults.standard.bool(forKey: AppPreferences.Key.stereoWideningEnabled)
         if stereoWideningEnabled {
             audioPlayer.setStereoWidening(enabled: true)
             Logger.info("Restored stereo widening: enabled")
@@ -2314,12 +2314,12 @@ final class PlaybackManager: NSObject, ObservableObject {
         // live. (applyEQCustom/applyEQPreset attach the effects graph and compute the
         // effective preamp against the supplied gains.) Otherwise enabling first
         // leaves the EQ momentarily flat at 0dB until the preset is applied.
-        let eqEnabled = UserDefaults.standard.bool(forKey: "eqEnabled")
+        let eqEnabled = UserDefaults.standard.bool(forKey: AppPreferences.Key.eqEnabled)
         if eqEnabled {
-            if let presetRawValue = UserDefaults.standard.string(forKey: "eqPreset") {
+            if let presetRawValue = UserDefaults.standard.string(forKey: AppPreferences.Key.eqPreset) {
                 if presetRawValue == "custom" {
                     // Restore custom gains
-                    if let customGains = UserDefaults.standard.array(forKey: "customEQGains") as? [Float],
+                    if let customGains = UserDefaults.standard.array(forKey: AppPreferences.Key.customEQGains) as? [Float],
                        customGains.count == 10 {
                         audioPlayer.applyEQCustom(gains: customGains)
                         Logger.info("Restored custom EQ gains")
@@ -2339,8 +2339,8 @@ final class PlaybackManager: NSObject, ObservableObject {
         }
 
         // Restore preamp gain
-        if UserDefaults.standard.object(forKey: "preampGain") != nil {
-            let preampGain = UserDefaults.standard.float(forKey: "preampGain")
+        if UserDefaults.standard.object(forKey: AppPreferences.Key.preampGain) != nil {
+            let preampGain = UserDefaults.standard.float(forKey: AppPreferences.Key.preampGain)
             audioPlayer.setPreamp(preampGain)
             Logger.info("Restored preamp: \(preampGain) dB")
         }

@@ -18,8 +18,6 @@ struct FullTrack: Identifiable, Equatable, Hashable, FetchableRecord, Persistabl
     var genre: String
     var year: String
     var duration: Double
-    var trackArtworkData: Data?
-    var albumArtworkData: Data?
     var playCount: Int = 0
     var lastPlayedDate: Date?
     
@@ -66,16 +64,6 @@ struct FullTrack: Identifiable, Equatable, Hashable, FetchableRecord, Persistabl
     // Album reference
     var albumId: Int64?
     
-    // Computed property for artwork
-    var artworkData: Data? {
-        // Prefer album artwork if available
-        if let albumArtwork = albumArtworkData {
-            return albumArtwork
-        }
-        // Fall back to track's own artwork
-        return trackArtworkData
-    }
-    
     // MARK: - Initialization
     
     init(url: URL) {
@@ -112,7 +100,6 @@ struct FullTrack: Identifiable, Equatable, Hashable, FetchableRecord, Persistabl
         static let year = Column("year")
         static let duration = Column("duration")
         static let format = Column("format")
-        static let trackArtworkData = Column("track_artwork_data")
         static let dateAdded = Column("date_added")
         static let playCount = Column("play_count")
         static let lastPlayedDate = Column("last_played_date")
@@ -153,20 +140,19 @@ struct FullTrack: Identifiable, Equatable, Hashable, FetchableRecord, Persistabl
         let path: String = row[Columns.path]
         cueSegment = CueTrackSegment.decode(row[Columns.cueSegment])
         self.url = cueSegment?.sourceURL ?? URL(fileURLWithPath: path)
-        self.format = row[Columns.format]
+        self.format = row[Columns.format] ?? ""
         
         // Core properties
         trackId = row[Columns.trackId]
         folderId = row[Columns.folderId]
-        title = row[Columns.title]
-        artist = row[Columns.artist]
-        album = row[Columns.album]
-        composer = row[Columns.composer]
-        genre = row[Columns.genre]
-        year = row[Columns.year]
-        let storedDuration: Double = row[Columns.duration]
+        title = row[Columns.title] ?? ""
+        artist = row[Columns.artist] ?? ""
+        album = row[Columns.album] ?? ""
+        composer = row[Columns.composer] ?? ""
+        genre = row[Columns.genre] ?? ""
+        year = row[Columns.year] ?? ""
+        let storedDuration: Double = row[Columns.duration] ?? 0
         duration = HelperUtils.sanitizedDuration(storedDuration)
-        trackArtworkData = row[Columns.trackArtworkData]
         dateAdded = row[Columns.dateAdded]
         playCount = row[Columns.playCount]
         lastPlayedDate = row[Columns.lastPlayedDate]
@@ -230,7 +216,6 @@ struct FullTrack: Identifiable, Equatable, Hashable, FetchableRecord, Persistabl
         container["duplicate_key"] = duplicateKey
         container[Columns.format] = format
         container[Columns.dateAdded] = dateAdded ?? Date()
-        container[Columns.trackArtworkData] = trackArtworkData
         container[Columns.playCount] = playCount
         container[Columns.lastPlayedDate] = lastPlayedDate
         container[Columns.albumArtist] = albumArtist
@@ -361,7 +346,6 @@ extension FullTrack {
         if albumArtist != nil { score += 25 }
         if trackNumber != nil { score += 25 }
         if year != "Unknown Year" { score += 25 }
-        if artworkData != nil { score += 100 }
         
         // File characteristics
         if let sampleRate = sampleRate {

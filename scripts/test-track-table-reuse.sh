@@ -438,6 +438,6 @@ swiftc -O -D NEW_CACHE -parse-as-library "$test_dir/Stubs.swift" "$test_dir/UI.s
     Core/Artwork/{ArtworkRequest,ArtworkLoadLimiter,ArtworkResolver,TrackThumbnailCache}.swift \
     Core/Metadata/ExternalArtworkResolver.swift Utilities/ImageUtils.swift Views/Components/Artwork/ThumbnailImageView.swift \
     Views/Components/TrackViews/{NativeTrackTable,TrackTableOptionsDropdown,TrackTableView}.swift \
-    Managers/PlaylistSortManager.swift Models/Enums/ContextMenuItem.swift -o "$test_dir/scroll-test"
+    Utilities/AppPreferences.swift Managers/PlaylistSortManager.swift Models/Enums/ContextMenuItem.swift -o "$test_dir/scroll-test"
 "$test_dir/scroll-test" "$test_dir/music" --fixture
 /usr/bin/time -l "$test_dir/scroll-test" "$test_dir/music"

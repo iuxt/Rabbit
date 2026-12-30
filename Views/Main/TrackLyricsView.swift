@@ -8,10 +8,10 @@ struct TrackLyricsView: View {
     @State private var searchRequest: LyricsSearchRequest?
     @State private var displayedLyricsSource: LyricsSource?
 
-    @AppStorage("sidePanelLyricsFontName")
+    @AppStorage(AppPreferences.Key.sidePanelLyricsFontName)
     private var sidePanelLyricsFontName = LyricsFontSettings.systemFontName
 
-    @AppStorage("sidePanelLyricsFontSize")
+    @AppStorage(AppPreferences.Key.sidePanelLyricsFontSize)
     private var sidePanelLyricsFontSize = LyricsFontSettings.sidePanelFontSize
 
     var body: some View {
@@ -590,7 +590,7 @@ private struct TrackLyricsDisplay: View {
     @EnvironmentObject private var playbackManager: PlaybackManager
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("sidePanelLyricsHighlight") private var sidePanelLyricsHighlight = true
+    @AppStorage(AppPreferences.Key.sidePanelLyricsHighlight) private var sidePanelLyricsHighlight = AppPreferences.Default.sidePanelLyricsHighlight
     @State private var currentLineIndex = -1
     @State private var scrollIndex = -1
     @State private var isBrowsing = false

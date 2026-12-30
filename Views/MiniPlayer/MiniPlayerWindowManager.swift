@@ -63,7 +63,7 @@ final class MiniPlayerWindowManager: NSObject {
         // Dragging is handled explicitly by MiniPlayerView (on the artwork /
         // panel header) so it doesn't fight queue drag-to-reorder.
         window.isMovableByWindowBackground = false
-        window.level = UserDefaults.standard.bool(forKey: "miniPlayerAlwaysOnTop") ? .floating : .normal
+        window.level = UserDefaults.standard.bool(forKey: AppPreferences.Key.miniPlayerAlwaysOnTop) ? .floating : .normal
         window.isReleasedWhenClosed = false
         window.isExcludedFromWindowsMenu = true
         window.collectionBehavior = [.fullScreenAuxiliary]

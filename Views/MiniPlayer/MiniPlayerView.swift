@@ -29,14 +29,14 @@ struct MiniPlayerView: View {
 
     @Environment(\.colorScheme)
     private var colorScheme
-    @AppStorage("miniPlayerAlwaysOnTop")
-    private var miniPlayerAlwaysOnTop = false
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
-    @AppStorage("tintPlaybackControls")
-    private var tintPlaybackControls = true
-    @AppStorage("tintNowPlayingBackground")
-    private var tintNowPlayingBackground = true
+    @AppStorage(AppPreferences.Key.miniPlayerAlwaysOnTop)
+    private var miniPlayerAlwaysOnTop = AppPreferences.Default.miniPlayerAlwaysOnTop
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
+    @AppStorage(AppPreferences.Key.tintPlaybackControls)
+    private var tintPlaybackControls = AppPreferences.Default.tintPlaybackControls
+    @AppStorage(AppPreferences.Key.tintNowPlayingBackground)
+    private var tintNowPlayingBackground = AppPreferences.Default.tintNowPlayingBackground
     // Persisted independently from the main window's queue/lyrics state so the
     // mini player remembers its own panel across relaunches.
     @AppStorage(miniPlayerPanelStateKey)

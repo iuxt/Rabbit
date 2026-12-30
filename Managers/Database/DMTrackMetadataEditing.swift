@@ -53,9 +53,6 @@ extension DatabaseManager {
             var extended = track.extendedMetadata ?? ExtendedMetadata()
             extended.lyrics = verified.embeddedLyrics
             track.extendedMetadata = extended
-            // Artwork is resolved from the file on demand. Drop legacy stored bytes.
-            track.trackArtworkData = nil
-            track.albumArtworkData = nil
             track.albumId = nil
             if let values {
                 track.fileSize = values.fileSize.map(Int64.init)
@@ -239,6 +236,14 @@ extension DatabaseManager {
     ) throws {
         guard !albumIDs.isEmpty else { return }
 
+        // Manual album merges own their primary credit even when the oldest
+        // remaining track was originally on a merged-away release.
+        let manual = try AlbumArtist
+            .filter(albumIDs.contains(AlbumArtist.Columns.albumId))
+            .filter(AlbumArtist.Columns.role == AlbumArtist.Role.primary)
+            .filter(sql: "album_id IN (SELECT canonical_album_id FROM album_aliases)")
+            .fetchAll(db)
+        let primaryByAlbum = Dictionary(uniqueKeysWithValues: manual.map { ($0.albumId, $0.artistId) })
         try AlbumArtist
             .filter(albumIDs.contains(AlbumArtist.Columns.albumId))
             .deleteAll(db)
@@ -278,24 +283,12 @@ extension DatabaseManager {
                 position += 1
             }
 
-            let primaryArtistName = albumTracks.lazy.compactMap { track -> String? in
-                if let albumArtist = track.albumArtist, !albumArtist.isEmpty {
-                    return albumArtist
-                }
-                if track.compilation {
-                    return "Various Artists"
-                }
-                guard !track.artist.isEmpty, track.artist != "Unknown Artist" else {
-                    return nil
-                }
-                return ArtistParser.parse(track.artist).first
-            }.first
-
-            if let primaryArtistName {
-                try insertArtist(
-                    named: primaryArtistName,
-                    role: AlbumArtist.Role.primary
-                )
+            if let primary = primaryByAlbum[albumID] {
+                try AlbumArtist(albumId: albumID, artistId: primary).insert(db)
+                insertedArtistIDs.insert(primary)
+                position = 1
+            } else if let primaryArtistName = albumTracks.lazy.compactMap(Self.primaryArtist(for:)).first {
+                try insertArtist(named: primaryArtistName, role: AlbumArtist.Role.primary)
             }
 
             for track in albumTracks

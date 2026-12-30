@@ -22,6 +22,7 @@ extension LibraryManager {
     @MainActor
     func finishMetadataEditRefresh() async {
         await reloadTrackCaches()
+        await loadPinnedItems()
         refreshLibraryCategories()
         refreshEntities(notify: false)
         await entityLoadTask?.value

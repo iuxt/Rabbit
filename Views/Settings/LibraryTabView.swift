@@ -5,14 +5,14 @@ struct LibraryTabView: View {
     @Environment(\.dismiss)
     var dismiss
 
-    @AppStorage("autoScanInterval")
+    @AppStorage(AppPreferences.Key.autoScanInterval)
     private var autoScanInterval: AutoScanInterval = .every60Minutes
 
-    @AppStorage("discoverUpdateInterval")
+    @AppStorage(AppPreferences.Key.discoverUpdateInterval)
     private var discoverUpdateInterval: DiscoverUpdateInterval = .weekly
 
-    @AppStorage("discoverTrackCount")
-    private var discoverTrackCount: Int = 50
+    @AppStorage(AppPreferences.Key.discoverTrackCount)
+    private var discoverTrackCount: Int = AppPreferences.Default.discoverTrackCount
 
     @State private var isFoldersListExpanded: Bool = false
 

@@ -11,13 +11,13 @@ struct HomeView: View {
     @EnvironmentObject var libraryManager: LibraryManager
     @EnvironmentObject var playlistManager: PlaylistManager
     
-    @AppStorage("entitySortAscending")
+    @AppStorage(AppPreferences.Key.entitySortAscending)
     private var entitySortAscending: Bool = true
 
-    @AppStorage("albumSortBy")
+    @AppStorage(AppPreferences.Key.albumSortBy)
     private var albumSortBy: AlbumSortOption = .album
     
-    @AppStorage("trackTableRowSize")
+    @AppStorage(AppPreferences.Key.trackTableRowSize)
     private var trackTableRowSize: TableRowSize = .expanded
     
     @Binding var selectedSidebarItem: HomeSidebarItem?

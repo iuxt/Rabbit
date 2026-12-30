@@ -8,7 +8,7 @@ struct LibraryView: View {
     @Binding var selectedFilterItem: LibraryFilterItem?
     @Binding var cachedFilteredTracks: [Track]
 
-    @AppStorage("trackTableRowSize")
+    @AppStorage(AppPreferences.Key.trackTableRowSize)
     private var trackTableRowSize: TableRowSize = .expanded
 
     @State private var selectedTrackID: UUID?

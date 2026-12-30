@@ -29,6 +29,7 @@ struct Playlist {
 }
 
 final class DatabaseManager {
+    func playlistLocations() async throws -> [String:UUID] { [:] }
     func matchPlaylistPaths(_ entries: [[String]]) async -> [Int: Track] {
         [:]
     }

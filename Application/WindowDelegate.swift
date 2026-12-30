@@ -12,7 +12,7 @@ class WindowDelegate: NSObject, NSWindowDelegate {
         AppCoordinator.shared?.savePlaybackState()
 
         // If menubar mode is enabled, hide instead of close
-        if UserDefaults.standard.bool(forKey: "closeToMenubar") {
+        if UserDefaults.standard.bool(forKey: AppPreferences.Key.closeToMenubar) {
             Logger.info("Menubar mode enabled - hiding window instead of closing")
 
             // Hide the window

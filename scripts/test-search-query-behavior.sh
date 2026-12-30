@@ -84,7 +84,7 @@ struct Track {
     }
 }
 SWIFT
-swiftc -parse-as-library "$test_dir/Queries.swift" "$test_dir/Setup.swift" "$test_dir/Harness.swift" -o "$test_dir/queries"
+swiftc -parse-as-library Utilities/AppPreferences.swift "$test_dir/Queries.swift" "$test_dir/Setup.swift" "$test_dir/Harness.swift" -o "$test_dir/queries"
 "$test_dir/queries" > "$test_dir/queries.json"
 python3 - "$test_dir/queries.json" <<'PY'
 import json, sqlite3, sys

@@ -143,18 +143,18 @@ struct Track: Identifiable, Equatable, Hashable, FetchableRecord, PersistableRec
         let path: String = row[Columns.path]
         cueSegment = CueTrackSegment.decode(row[Columns.cueSegment])
         self.url = cueSegment?.sourceURL ?? URL(fileURLWithPath: path, isDirectory: false)
-        self.format = row[Columns.format]
+        self.format = row[Columns.format] ?? ""
         
         // Core properties
         trackId = row[Columns.trackId]
         folderId = row[Columns.folderId]
-        title = row[Columns.title]
-        artist = row[Columns.artist]
-        album = row[Columns.album]
-        composer = row[Columns.composer]
-        genre = row[Columns.genre]
-        year = row[Columns.year]
-        let storedDuration: Double = row[Columns.duration]
+        title = row[Columns.title] ?? ""
+        artist = row[Columns.artist] ?? ""
+        album = row[Columns.album] ?? ""
+        composer = row[Columns.composer] ?? ""
+        genre = row[Columns.genre] ?? ""
+        year = row[Columns.year] ?? ""
+        let storedDuration: Double = row[Columns.duration] ?? 0
         duration = HelperUtils.sanitizedDuration(storedDuration)
         lossless = row[Columns.lossless]
         codec = row[Columns.codec]
@@ -292,7 +292,7 @@ extension Track {
     /// Request for fetching lightweight tracks
     static func lightweightRequest() -> QueryInterfaceRequest<Track> {
         let request = Track.select(lightweightSelection)
-        if UserDefaults.standard.bool(forKey: "hideDuplicateTracks") {
+        if AppPreferences.hideDuplicates {
             return request.filter(Columns.isDuplicate == false)
         }
         return request

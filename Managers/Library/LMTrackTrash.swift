@@ -11,6 +11,7 @@ extension LibraryManager {
         guard !ids.isEmpty else { throw DatabaseError.invalidTrackId }
         let paths = Set(removed.map(\.libraryPath))
         try await databaseManager.cleanupAfterTrackRemoval(Array(ids))
+        await loadPinnedItems()
 
         // Deletion can promote a previously hidden duplicate. Reload the visible
         // library so that survivor appears immediately, without a folder rescan.

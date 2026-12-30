@@ -8,10 +8,10 @@ struct PlaylistDetailView: View {
     @State private var gradientColors: [Color] = []
     @State private var artworkData: Data?
 
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
 
-    @AppStorage("trackTableRowSize")
+    @AppStorage(AppPreferences.Key.trackTableRowSize)
     private var trackTableRowSize: TableRowSize = .expanded
 
     @Environment(\.colorScheme)

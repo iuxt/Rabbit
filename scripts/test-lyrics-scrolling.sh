@@ -119,6 +119,6 @@ MainActor.assumeIsolated {
 print("Lyrics scroll, browsing and seek checks passed")
 SWIFT
 
-xcrun swiftc Models/Core/Lyrics.swift Core/KaraokeTiming.swift Core/Lyrics/TrackLyricsLineSelection.swift \
+xcrun swiftc Utilities/AppPreferences.swift Models/Core/Lyrics.swift Core/KaraokeTiming.swift Core/Lyrics/TrackLyricsLineSelection.swift \
     Views/Components/KaraokeLyricText.swift "$tmp_dir/main.swift" -o "$tmp_dir/scrolling"
 "$tmp_dir/scrolling"

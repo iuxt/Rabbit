@@ -26,16 +26,16 @@ struct PlayerView: View {
     @Environment(\.colorScheme)
     var colorScheme
 
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
 
-    @AppStorage("showTrackTechnicalInfo")
-    private var showTrackTechnicalInfo = true
+    @AppStorage(AppPreferences.Key.showTrackTechnicalInfo)
+    private var showTrackTechnicalInfo = AppPreferences.Default.showTrackTechnicalInfo
 
-    @AppStorage("tintPlaybackControls")
-    private var tintPlaybackControls = true
+    @AppStorage(AppPreferences.Key.tintPlaybackControls)
+    private var tintPlaybackControls = AppPreferences.Default.tintPlaybackControls
 
-    @AppStorage("playerBarBackgroundStyle")
+    @AppStorage(AppPreferences.Key.playerBarBackgroundStyle)
     private var playerBarBackgroundStyle: PlayerBarBackgroundStyle = .fullWidth
 
     @State private var gradientColors: [Color] = []

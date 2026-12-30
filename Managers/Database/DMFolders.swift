@@ -103,6 +103,13 @@ extension DatabaseManager {
     /// Rebase paths in one transaction, preserving track IDs, history, snapshots,
     /// and pins. SQLite does the work off the UI actor; no audio files are moved.
     func relocateFolders(_ relocations: [(original: Folder, updated: Folder)]) async throws {
+        // Enumerate with the existing security scopes, before taking the writer.
+        let moves = relocations.flatMap { original, updated in
+            M3UPlaylistCodec.playlistFiles(in: updated.url).map { file in
+                let old = M3UPlaylistCodec.playlistDirectory(in: original.url).appendingPathComponent(file.lastPathComponent)
+                return (old.standardizedFileURL.path, file.standardizedFileURL.path)
+            }
+        }
         try await dbQueue.write { db in
             for (original, updated) in relocations {
                 guard let folderID = original.id else { throw DatabaseError.invalidFolderId }
@@ -122,11 +129,14 @@ extension DatabaseManager {
                         """, arguments: [newPath, oldPath, folderID, prefix, prefix])
                 }
                 try db.execute(sql: """
-                    UPDATE pinned_items SET filter_value = ? || substr(filter_value, length(?) + 1)
+                    UPDATE OR REPLACE pinned_items SET filter_value = ? || substr(filter_value, length(?) + 1)
                     WHERE item_type = 'folder' AND
                     (filter_value = ? OR substr(filter_value, 1, length(?)) = ?)
                     """, arguments: [newPath, oldPath, oldPath, prefix, prefix])
                 try updated.update(db)
+            }
+            for (old, new) in moves where old != new {
+                try Self.movePlaylistIdentity(from: old, to: new, fallback: UUID.stablePlaylistID(for: old), in: db)
             }
         }
     }
@@ -231,16 +241,9 @@ extension DatabaseManager {
         return addedFolders
     }
 
-    func getAllFolders() -> [Folder] {
-        do {
-            return try dbQueue.read { db in
-                try Folder
-                    .order(Folder.Columns.name)
-                    .fetchAll(db)
-            }
-        } catch {
-            Logger.error("Failed to fetch folders: \(error)")
-            return []
+    func readFolders() throws -> [Folder] {
+        try dbQueue.read { db in
+            try Folder.order(Folder.Columns.name).fetchAll(db)
         }
     }
 
@@ -372,7 +375,8 @@ extension DatabaseManager {
     
     /// All callers finish once per library operation, even when some folders failed.
     private func finishLibraryScan() async throws {
-        try await normalizeCompilationAlbums()
+        // Compilation grouping is resolved from tags during ingestion. A shared
+        // directory and title alone do not establish a common album.
         try await cleanupOrphanedData()
     }
 

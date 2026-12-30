@@ -54,7 +54,7 @@ require_pattern '@EnvironmentObject private var localizationSettings: Localizati
 require_pattern 'Picker\("Language", selection: languageSelection\)' \
     'Views/Settings/AppearanceTabView.swift' \
     'Appearance settings must expose a Language picker.'
-require_pattern '"appLanguage": AppLanguage\.system\.rawValue' \
+require_pattern 'defaults\[AppLanguage\.userDefaultsKey\] = AppLanguage\.system\.rawValue' \
     'Application/AppDelegate.swift' \
     'AppDelegate must register appLanguage default as system.'
 

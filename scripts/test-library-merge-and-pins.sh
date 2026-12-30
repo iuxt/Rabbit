@@ -151,7 +151,7 @@ final class LibraryManager {
     }
 }
 SWIFT
-swiftc -parse-as-library Models/Core/MergeRequest.swift Models/Enums/DiscoverUpdateInterval.swift \
+swiftc -parse-as-library Utilities/AppPreferences.swift Models/Core/MergeRequest.swift Models/Enums/DiscoverUpdateInterval.swift \
     Managers/Library/LMDiscover.swift Managers/Library/LMTrackMetadataEditing.swift \
     "$test_dir"/*.swift -o "$test_dir/test"
 "$test_dir/test"

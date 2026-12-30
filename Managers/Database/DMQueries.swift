@@ -566,36 +566,6 @@ extension DatabaseManager {
         }
     }
 
-    /// Get artist ID by name
-    func getArtistId(for artistName: String) -> Int64? {
-        do {
-            return try dbQueue.read { db in
-                let normalizedName = ArtistParser.normalizeArtistName(artistName)
-                return try Artist
-                    .filter((Artist.Columns.name == artistName) || (Artist.Columns.normalizedName == normalizedName))
-                    .fetchOne(db)?
-                    .id
-            }
-        } catch {
-            Logger.error("Failed to get artist ID: \(error)")
-            return nil
-        }
-    }
-    
-    /// Get album by title
-    func getAlbumByTitle(_ title: String) -> Album? {
-        do {
-            return try dbQueue.read { db in
-                try Album
-                    .filter(Album.Columns.title == title)
-                    .fetchOne(db)
-            }
-        } catch {
-            Logger.error("Failed to get album by title: \(error)")
-            return nil
-        }
-    }
-    
     // MARK: - Helper Methods
     
     /// Get the current play count for a track from the database
@@ -715,7 +685,7 @@ extension DatabaseManager {
 
     /// Apply duplicate filtering to a Track query if the user preference is enabled
     func applyDuplicateFilter(_ query: QueryInterfaceRequest<Track>) -> QueryInterfaceRequest<Track> {
-        let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+        let hideDuplicates = AppPreferences.hideDuplicates
         
         if hideDuplicates {
             return query.filter(Track.Columns.isDuplicate == false)

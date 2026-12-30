@@ -4,8 +4,8 @@ extension LibraryManager {
     // MARK: - Constants
     private static let discoverTrackIdsKey = "discoverTrackIds"
     private static let discoverLastUpdatedKey = "discoverLastUpdated"
-    private static let discoverUpdateIntervalKey = "discoverUpdateInterval"
-    private static let discoverTrackCountKey = "discoverTrackCount"
+    private static let discoverUpdateIntervalKey = AppPreferences.Key.discoverUpdateInterval
+    private static let discoverTrackCountKey = AppPreferences.Key.discoverTrackCount
     
     private var discoverUpdateInterval: DiscoverUpdateInterval {
         let rawValue = userDefaults.string(forKey: Self.discoverUpdateIntervalKey) ?? DiscoverUpdateInterval.weekly.rawValue
@@ -14,7 +14,7 @@ extension LibraryManager {
     
     private var discoverTrackCount: Int {
         let count = userDefaults.integer(forKey: Self.discoverTrackCountKey)
-        return count > 0 ? count : 50
+        return count > 0 ? count : AppPreferences.Default.discoverTrackCount
     }
     
     var discoverLastUpdated: Date? {

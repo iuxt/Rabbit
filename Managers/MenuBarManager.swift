@@ -18,12 +18,12 @@ struct MenuBarLyricsSettings: Equatable {
     let showTrack: Bool
 
     init(defaults: UserDefaults = .standard) {
-        keepRunning = defaults.bool(forKey: "closeToMenubar")
-        enabled = defaults.bool(forKey: "menuBarLyricsEnabled")
-        let value = defaults.double(forKey: "menuBarLyricsWidth")
+        keepRunning = defaults.bool(forKey: AppPreferences.Key.closeToMenubar)
+        enabled = defaults.bool(forKey: AppPreferences.Key.menuBarLyricsEnabled)
+        let value = defaults.double(forKey: AppPreferences.Key.menuBarLyricsWidth)
         width = min(Self.widthRange.upperBound, max(Self.widthRange.lowerBound, value))
-        scroll = defaults.bool(forKey: "menuBarLyricsScroll")
-        showTrack = defaults.bool(forKey: "menuBarLyricsShowTrack")
+        scroll = defaults.bool(forKey: AppPreferences.Key.menuBarLyricsScroll)
+        showTrack = defaults.bool(forKey: AppPreferences.Key.menuBarLyricsShowTrack)
     }
 }
 

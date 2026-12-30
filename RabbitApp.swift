@@ -2,33 +2,33 @@ import SwiftUI
 
 @main
 struct RabbitApp: App {
-    @StateObject private var appCoordinator: AppCoordinator
+    @StateObject private var startup = LibraryStartup()
+    private var appCoordinator: AppCoordinator? { startup.coordinator }
     @StateObject private var localizationSettings: LocalizationSettings
     @NSApplicationDelegateAdaptor(AppDelegate.self)
     var appDelegate
 
     init() {
         AppDelegate.registerUserDefaultsDefaults()
-        _appCoordinator = StateObject(wrappedValue: AppCoordinator())
         _localizationSettings = StateObject(wrappedValue: LocalizationSettings())
     }
     
     @AppStorage(ShortcutSettings.storageKey) private var shortcuts = ShortcutSettings()
 
-    @AppStorage("showFoldersTab")
-    private var showFoldersTab = true
+    @AppStorage(AppPreferences.Key.showFoldersTab)
+    private var showFoldersTab = AppPreferences.Default.showFoldersTab
     
-    @AppStorage("closeToMenubar")
-    private var closeToMenubar = true
+    @AppStorage(AppPreferences.Key.closeToMenubar)
+    private var closeToMenubar = AppPreferences.Default.closeToMenubar
 
-    @AppStorage("miniPlayerAlwaysOnTop")
-    private var miniPlayerAlwaysOnTop = false
+    @AppStorage(AppPreferences.Key.miniPlayerAlwaysOnTop)
+    private var miniPlayerAlwaysOnTop = AppPreferences.Default.miniPlayerAlwaysOnTop
 
-    @AppStorage("desktopLyricsEnabled")
-    private var desktopLyricsEnabled = false
+    @AppStorage(AppPreferences.Key.desktopLyricsEnabled)
+    private var desktopLyricsEnabled = AppPreferences.Default.desktopLyricsEnabled
 
-    @AppStorage("desktopLyricsClickThrough")
-    private var desktopLyricsClickThrough = false
+    @AppStorage(AppPreferences.Key.desktopLyricsClickThrough)
+    private var desktopLyricsClickThrough = AppPreferences.Default.desktopLyricsClickThrough
 
     @State private var menuUpdateTrigger = UUID()
     @Environment(\.openWindow)
@@ -38,45 +38,50 @@ struct RabbitApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(appCoordinator.playbackManager)
-                .environmentObject(appCoordinator.playbackManager.playbackProgressState)
-                .environmentObject(appCoordinator.libraryManager)
-                .environmentObject(appCoordinator.playlistManager)
-                .environmentObject(localizationSettings)
-                .environment(\.locale, localizationSettings.locale)
-                .onReceive(appCoordinator.playlistManager.$repeatMode) { _ in
-                    menuUpdateTrigger = UUID()
-                }
-                .onReceive(appCoordinator.playbackManager.$currentTrack) { _ in
-                    menuUpdateTrigger = UUID()
-                }
-                .onReceive(appCoordinator.playlistManager.$isShuffleEnabled) { _ in
-                    menuUpdateTrigger = UUID()
-                }
-                .onReceive(localizationSettings.$appLanguage) { _ in
-                    menuUpdateTrigger = UUID()
-                    DispatchQueue.main.async {
-                        appCoordinator.menuBarManager.refreshMenu()
+            if let appCoordinator {
+                ContentView()
+                    .environmentObject(appCoordinator.playbackManager)
+                    .environmentObject(appCoordinator.playbackManager.playbackProgressState)
+                    .environmentObject(appCoordinator.libraryManager)
+                    .environmentObject(appCoordinator.playlistManager)
+                    .environmentObject(localizationSettings)
+                    .environment(\.locale, localizationSettings.locale)
+                    .onReceive(appCoordinator.playlistManager.$repeatMode) { _ in
+                        menuUpdateTrigger = UUID()
+                    }
+                    .onReceive(appCoordinator.playbackManager.$currentTrack) { _ in
+                        menuUpdateTrigger = UUID()
+                    }
+                    .onReceive(appCoordinator.playlistManager.$isShuffleEnabled) { _ in
+                        menuUpdateTrigger = UUID()
+                    }
+                    .onReceive(localizationSettings.$appLanguage) { _ in
+                        menuUpdateTrigger = UUID()
+                        DispatchQueue.main.async {
+                            appCoordinator.menuBarManager.refreshMenu()
+                            MainMenuLocalizer.refresh()
+                        }
+                    }
+                    .onAppear {
                         MainMenuLocalizer.refresh()
+                        if desktopLyricsEnabled {
+                            DesktopLyricsWindowManager.shared.show()
+                        }
                     }
-                }
-                .onAppear {
-                    MainMenuLocalizer.refresh()
-                    if desktopLyricsEnabled {
-                        DesktopLyricsWindowManager.shared.show()
+                    .onChange(of: desktopLyricsEnabled) { _, enabled in
+                        if enabled {
+                            DesktopLyricsWindowManager.shared.show()
+                        } else {
+                            DesktopLyricsWindowManager.shared.close()
+                        }
                     }
-                }
-                .onChange(of: desktopLyricsEnabled) { _, enabled in
-                    if enabled {
-                        DesktopLyricsWindowManager.shared.show()
-                    } else {
-                        DesktopLyricsWindowManager.shared.close()
+                    .onChange(of: desktopLyricsClickThrough) {
+                        DesktopLyricsWindowManager.shared.applyCurrentSettings()
                     }
-                }
-                .onChange(of: desktopLyricsClickThrough) {
-                    DesktopLyricsWindowManager.shared.applyCurrentSettings()
-                }
+            } else {
+                LibraryStartupView(startup: startup)
+                    .environment(\.locale, localizationSettings.locale)
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified)
@@ -118,10 +123,15 @@ struct RabbitApp: App {
     
     private var equalizerWindow: some Scene {
         WindowGroup(localizedMenuString("Equalizer"), id: "equalizer") {
-            EqualizerView()
-                .environmentObject(appCoordinator.playbackManager)
-                .environmentObject(localizationSettings)
-                .environment(\.locale, localizationSettings.locale)
+            if let appCoordinator {
+                EqualizerView()
+                    .environmentObject(appCoordinator.playbackManager)
+                    .environmentObject(localizationSettings)
+                    .environment(\.locale, localizationSettings.locale)
+            } else {
+                LibraryStartupView(startup: startup)
+                    .environment(\.locale, localizationSettings.locale)
+            }
         }
         .handlesExternalEvents(matching: [])
         .defaultSize(width: 500, height: 300)
@@ -249,7 +259,7 @@ extension RabbitApp {
         let isMainWindow = window.identifier?.rawValue == WindowIdentifier.mainWindow
         
         if closeToMenubar && isMainWindow {
-            appCoordinator.savePlaybackState()
+            appCoordinator?.savePlaybackState()
             window.orderOut(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 NSApp.setActivationPolicy(.accessory)
@@ -263,7 +273,7 @@ extension RabbitApp {
 
     private func newPlaylistMenuItem() -> some View {
         Button {
-            appCoordinator.playlistManager.showCreatePlaylistModal()
+            appCoordinator?.playlistManager.showCreatePlaylistModal()
         } label: {
             if #available(macOS 26.0, *) {
                 localizedMenuLabel("Playlist", systemImage: Icons.musicNoteList)
@@ -294,7 +304,7 @@ extension RabbitApp {
 
     private func addFolderMenuItem() -> some View {
         Button {
-            appCoordinator.libraryManager.addFolder()
+            appCoordinator?.libraryManager.addFolder()
         } label: {
             if #available(macOS 26.0, *) {
                 localizedMenuLabel("Add Folder(s) to Library", systemImage: Icons.folderBadgePlus)
@@ -307,7 +317,7 @@ extension RabbitApp {
 
     private func refreshLibraryMenuItem() -> some View {
         Button {
-            appCoordinator.libraryManager.refreshLibrary()
+            appCoordinator?.libraryManager.refreshLibrary()
         } label: {
             if #available(macOS 26.0, *) {
                 localizedMenuLabel("Refresh Library Folders", systemImage: Icons.arrowClockwise)
@@ -342,8 +352,8 @@ extension RabbitApp {
     
     private func playPauseMenuItem() -> some View {
         Button {
-            if appCoordinator.playbackManager.currentTrack != nil {
-                appCoordinator.playbackManager.togglePlayPause()
+            if appCoordinator?.playbackManager.currentTrack != nil {
+                appCoordinator?.playbackManager.togglePlayPause()
             }
         } label: {
             if #available(macOS 26.0, *) {
@@ -356,14 +366,14 @@ extension RabbitApp {
             }
         }
         .keyboardShortcut(shortcuts[.playPause])
-        .disabled(appCoordinator.playbackManager.currentTrack == nil)
+        .disabled(appCoordinator?.playbackManager.currentTrack == nil)
     }
     
     private func shuffleMenuItem() -> some View {
         Toggle(isOn: Binding(
-            get: { appCoordinator.playlistManager.isShuffleEnabled },
+            get: { appCoordinator?.playlistManager.isShuffleEnabled ?? false },
             set: { _ in
-                appCoordinator.playlistManager.toggleShuffle()
+                appCoordinator?.playlistManager.toggleShuffle()
                 menuUpdateTrigger = UUID()
             }
         )) {
@@ -379,7 +389,7 @@ extension RabbitApp {
     
     private func repeatMenuItem() -> some View {
         Button {
-            appCoordinator.playlistManager.toggleRepeatMode()
+            appCoordinator?.playlistManager.toggleRepeatMode()
             menuUpdateTrigger = UUID()
         } label: {
             if #available(macOS 26.0, *) {
@@ -402,7 +412,7 @@ extension RabbitApp {
     
     private func nextMenuItem() -> some View {
         Button {
-            appCoordinator.playlistManager.playNextTrack()
+            appCoordinator?.playlistManager.playNextTrack()
         } label: {
             if #available(macOS 26.0, *) {
                 Label(
@@ -414,12 +424,12 @@ extension RabbitApp {
             }
         }
         .keyboardShortcut(shortcuts[.next])
-        .disabled(appCoordinator.playbackManager.currentTrack == nil)
+        .disabled(appCoordinator?.playbackManager.currentTrack == nil)
     }
     
     private func previousMenuItem() -> some View {
         Button {
-            appCoordinator.playlistManager.playPreviousTrack()
+            appCoordinator?.playlistManager.playPreviousTrack()
         } label: {
             if #available(macOS 26.0, *) {
                 Label(
@@ -431,11 +441,12 @@ extension RabbitApp {
             }
         }
         .keyboardShortcut(shortcuts[.previous])
-        .disabled(appCoordinator.playbackManager.currentTrack == nil)
+        .disabled(appCoordinator?.playbackManager.currentTrack == nil)
     }
     
     private func seekForwardMenuItem() -> some View {
         Button {
+            guard let appCoordinator else { return }
             if let currentTrack = appCoordinator.playbackManager.currentTrack {
                 let newTime = min(
                     appCoordinator.playbackManager.actualCurrentTime + 10,
@@ -454,11 +465,12 @@ extension RabbitApp {
             }
         }
         .keyboardShortcut(shortcuts[.seekForward])
-        .disabled(appCoordinator.playbackManager.currentTrack == nil)
+        .disabled(appCoordinator?.playbackManager.currentTrack == nil)
     }
     
     private func seekBackwardMenuItem() -> some View {
         Button {
+            guard let appCoordinator else { return }
             if appCoordinator.playbackManager.currentTrack != nil {
                 let newTime = max(
                     appCoordinator.playbackManager.actualCurrentTime - 10,
@@ -477,7 +489,7 @@ extension RabbitApp {
             }
         }
         .keyboardShortcut(shortcuts[.seekBackward])
-        .disabled(appCoordinator.playbackManager.currentTrack == nil)
+        .disabled(appCoordinator?.playbackManager.currentTrack == nil)
     }
     
     @ViewBuilder
@@ -488,6 +500,7 @@ extension RabbitApp {
     
     private func volumeUpMenuItem() -> some View {
         Button {
+            guard let appCoordinator else { return }
             let newVolume = min(appCoordinator.playbackManager.volume + 0.05, 1.0)
             appCoordinator.playbackManager.setVolume(newVolume)
         } label: {
@@ -505,6 +518,7 @@ extension RabbitApp {
     
     private func volumeDownMenuItem() -> some View {
         Button {
+            guard let appCoordinator else { return }
             let newVolume = max(appCoordinator.playbackManager.volume - 0.05, 0.0)
             appCoordinator.playbackManager.setVolume(newVolume)
         } label: {
@@ -552,7 +566,7 @@ extension RabbitApp {
                 }
             }
             .keyboardShortcut(shortcuts[.miniPlayer])
-            .disabled(appCoordinator.playbackManager.currentTrack == nil)
+            .disabled(appCoordinator?.playbackManager.currentTrack == nil)
 
             Button {
                 NotificationCenter.default.post(name: .toggleImmersivePlayer, object: nil)
@@ -567,7 +581,7 @@ extension RabbitApp {
                 }
             }
             .keyboardShortcut(shortcuts[.immersive])
-            .disabled(appCoordinator.playbackManager.currentTrack == nil)
+            .disabled(appCoordinator?.playbackManager.currentTrack == nil)
 
             Divider()
         }
@@ -721,7 +735,7 @@ extension RabbitApp {
     }
     
     private var repeatModeLabel: String {
-        switch appCoordinator.playlistManager.repeatMode {
+        switch appCoordinator?.playlistManager.repeatMode ?? .off {
         case .off: return String(appLocalized: "Repeat: Off")
         case .one: return String(appLocalized: "Repeat: Current Track")
         case .all: return String(appLocalized: "Repeat: All")

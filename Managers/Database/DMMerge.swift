@@ -83,8 +83,6 @@ extension DatabaseManager {
             try db.execute(sql: "UPDATE OR IGNORE album_artists SET artist_id = ? WHERE artist_id IN (\(marks))", arguments: winnerThenLosers)
             try AlbumArtist.filter(loserIds.contains(AlbumArtist.Columns.artistId)).deleteAll(db)
 
-            try carryOverArtistInfo(winnerId: winnerId, loserIds: loserIds, in: db)
-
             // Redirect aliases that pointed at a loser to keep chains flat.
             try ArtistAlias
                 .filter(loserIds.contains(ArtistAlias.Columns.canonicalArtistId))
@@ -151,15 +149,28 @@ extension DatabaseManager {
             for loser in losers {
                 guard let id = loser.id else { continue }
                 let normalizedArtist = try albumPrimaryArtistNormalized(albumId: id, in: db)
-                loserAliasKeys.append((ScanLookupCache.albumKey(loser.normalizedTitle, normalizedArtist), loser.title))
+                loserAliasKeys.append((AlbumAlias.key(loser.normalizedTitle, normalizedArtist), loser.title))
             }
 
-            let marks = databaseQuestionMarks(count: loserIds.count)
-            let winnerThenLosers = StatementArguments([winnerId] + loserIds)
-
             try Track.filter(loserIds.contains(Track.Columns.albumId)).updateAll(db, Track.Columns.albumId.set(to: winnerId))
-            // OR IGNORE sidesteps composite-PK collisions; the DELETE clears the ignored loser rows.
-            try db.execute(sql: "UPDATE OR IGNORE album_artists SET album_id = ? WHERE album_id IN (\(marks))", arguments: winnerThenLosers)
+            // Keep the winner's primary. If absent, promote the first incoming
+            // primary. All other incoming credits remain available as guests.
+            let incoming = try AlbumArtist.filter(loserIds.contains(AlbumArtist.Columns.albumId))
+                .order(AlbumArtist.Columns.albumId, AlbumArtist.Columns.position, AlbumArtist.Columns.artistId)
+                .fetchAll(db)
+            let current = try AlbumArtist.filter(AlbumArtist.Columns.albumId == winnerId).fetchAll(db)
+            var seen = Set(current.map(\.artistId))
+            var hasPrimary = current.contains { $0.role == AlbumArtist.Role.primary }
+            var next = (current.map(\.position).max() ?? -1) + 1
+            for credit in incoming.sorted(by: { $0.role == "primary" && $1.role != "primary" }) {
+                guard seen.insert(credit.artistId).inserted else { continue }
+                let main = !hasPrimary && credit.role == AlbumArtist.Role.primary
+                try AlbumArtist(albumId: winnerId, artistId: credit.artistId,
+                                role: main ? AlbumArtist.Role.primary : AlbumArtist.Role.featured,
+                                position: next).insert(db)
+                hasPrimary = hasPrimary || main
+                next += 1
+            }
             try AlbumArtist.filter(loserIds.contains(AlbumArtist.Columns.albumId)).deleteAll(db)
 
             try AlbumAlias
@@ -187,13 +198,13 @@ extension DatabaseManager {
             let newNormalized = Album.normalizeTitle(renameTarget)
             let oldArtist = try albumPrimaryArtistNormalized(albumId: winnerId, in: db)
             try writeAlbumAlias(
-                key: ScanLookupCache.albumKey(winner.normalizedTitle, oldArtist),
+                key: AlbumAlias.key(winner.normalizedTitle, oldArtist),
                 displayTitle: winner.title,
                 canonicalId: winnerId,
                 in: db
             )
             try AlbumAlias
-                .filter(AlbumAlias.Columns.normalizedKey == ScanLookupCache.albumKey(newNormalized, oldArtist))
+                .filter(AlbumAlias.Columns.normalizedKey == AlbumAlias.key(newNormalized, oldArtist))
                 .deleteAll(db)
             try Album.filter(Album.Columns.id == winnerId).updateAll(
                 db,
@@ -230,26 +241,6 @@ extension DatabaseManager {
             LIMIT 1
             """
         return try Row.fetchOne(db, sql: sql, arguments: [albumId])?["n"]
-    }
-
-    private func carryOverArtistInfo(winnerId: Int64, loserIds: [Int64], in db: Database) throws {
-        guard let winner = try Artist.fetchOne(db, key: winnerId) else { return }
-        let losers = try Artist.filter(loserIds.contains(Artist.Columns.id)).fetchAll(db)
-
-        var changed = false
-        if winner.imageUrl == nil, let donor = losers.first(where: { $0.imageUrl != nil }) {
-            winner.imageUrl = donor.imageUrl
-            winner.imageSource = donor.imageSource
-            winner.imageUpdatedAt = donor.imageUpdatedAt
-            changed = true
-        }
-        if winner.bio == nil, let donor = losers.first(where: { $0.bio != nil }) {
-            winner.bio = donor.bio
-            winner.bioSource = donor.bioSource
-            winner.bioUpdatedAt = donor.bioUpdatedAt
-            changed = true
-        }
-        if changed { try winner.update(db) }
     }
 
     private func writeArtistAlias(normalized: String, display: String, canonicalId: Int64, in db: Database) throws {
@@ -330,7 +321,7 @@ extension DatabaseManager {
                     SELECT
                         albums.id AS id,
                         albums.title AS title,
-                        albums.total_tracks AS track_count,
+                        COUNT(*) AS track_count,
                         (SELECT artists.name
                          FROM album_artists
                          JOIN artists ON artists.id = album_artists.artist_id
@@ -338,7 +329,8 @@ extension DatabaseManager {
                          ORDER BY album_artists.position
                          LIMIT 1) AS artist_name
                     FROM albums
-                    WHERE albums.total_tracks > 0
+                    JOIN tracks t ON t.album_id = albums.id \(AppPreferences.hideDuplicates ? "AND t.is_duplicate = 0" : "")
+                    GROUP BY albums.id
                     ORDER BY albums.sort_title COLLATE NOCASE
                     """
                 return try Row.fetchAll(db, sql: sql).compactMap { row in

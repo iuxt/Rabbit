@@ -1,9 +1,13 @@
 import Foundation
 import GRDB
 
-/// Maps a normalized album key (title|primary-artist) to the canonical album it was
+/// Maps a normalized album key (title and primary artist) to the canonical album it was
 /// merged into. Insert uses REPLACE so re-merging an alias updates its target.
 struct AlbumAlias: FetchableRecord, PersistableRecord {
+    static func key(_ title: String, _ artist: String?) -> String {
+        "\(title.utf8.count):\(title)\(artist ?? "")"
+    }
+
     let normalizedKey: String
     let displayTitle: String
     let canonicalAlbumId: Int64

@@ -375,7 +375,7 @@ struct TrackTableOptionsDropdown: View {
     }
 
     private func setRowSize(_ size: TableRowSize) {
-        UserDefaults.standard.set(size.rawValue, forKey: "trackTableRowSize")
+        UserDefaults.standard.set(size.rawValue, forKey: AppPreferences.Key.trackTableRowSize)
 
         NotificationCenter.default.post(
             name: .trackTableRowSizeChanged,

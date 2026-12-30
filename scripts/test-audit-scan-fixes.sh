@@ -33,9 +33,9 @@ struct AlbumEntity {
 enum Logger { static func error(_ message: String) { fatalError(message) } }
 class Database {
  var reads = 0
- func librarySnapshot() async throws -> (artists: [String], albums: [AlbumEntity], trackCount: Int) {
+ func librarySnapshot() async throws -> (artists: [String], albums: [AlbumEntity], trackCount: Int, folderCounts: [Int64:Int]) {
   reads += 1
-  return ([], [AlbumEntity(name: reads == 1 ? "Before" : "After")], reads)
+  return ([], [AlbumEntity(name: reads == 1 ? "Before" : "After")], reads, [:])
  }
 }
 class Library: ObservableObject {
@@ -44,6 +44,7 @@ class Library: ObservableObject {
  @Published var cachedAlbumEntities: [AlbumEntity] = []
  @Published var cachedArtistEntities: [String] = []
  var entityLoadTask: Task<Void, Never>?
+ func applyFolderCounts(_ counts: [Int64:Int]) {}
  func publishCounts(trackCount: Int, notify: Bool) {}
 ''' + block('Managers/Library/LibraryManager.swift', '    var albumEntities:') + '\n'
 + block(library, '    internal func loadEntities()') + '\n'
@@ -79,7 +80,7 @@ class Albums {
 }
 ''')
 manager = 'Managers/Library/LibraryManager.swift'
-load = block(library, '    func loadMusicLibrary()')
+load = block(library, '    func loadMusicLibrary(')
 assert load.count('refreshEntities()') == 1 and 'updateTotalCounts(' not in load
 assert 'updateTotalCounts(' not in block(manager, '    func scheduleLibraryReload(')
 (out / 'Categories.swift').write_text('''import Foundation

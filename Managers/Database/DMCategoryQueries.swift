@@ -47,18 +47,26 @@ extension DatabaseManager {
     
     /// Fetch one committed snapshot on a pool reader, including the values used
     /// for UI totals. A concurrent import cannot mix two different generations.
-    func librarySnapshot() async throws -> (artists: [ArtistEntity], albums: [AlbumEntity], trackCount: Int) {
+    func librarySnapshot() async throws -> (artists: [ArtistEntity], albums: [AlbumEntity], trackCount: Int, folderCounts: [Int64: Int]) {
         try await dbQueue.read { db in
+            let hide = AppPreferences.hideDuplicates
             let artists = try Row.fetchAll(db, sql: """
-                SELECT name, total_tracks FROM artists WHERE total_tracks > 0 ORDER BY sort_name
+                SELECT a.name, COUNT(*) AS total_tracks FROM artists a
+                JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'artist'
+                JOIN tracks t ON t.id = ta.track_id \(hide ? "AND t.is_duplicate = 0" : "")
+                GROUP BY a.id ORDER BY a.sort_name
                 """).map { ArtistEntity(name: $0["name"], trackCount: $0["total_tracks"]) }
-            let albums = try self.albumEntities(in: db)
-            let count = try self.applyDuplicateFilter(Track.all()).fetchCount(db)
-            return (artists, albums, count)
+            let albums = try self.albumEntities(in: db, hideDuplicates: hide)
+            let counts = try Row.fetchAll(db, sql: """
+                SELECT folder_id, COUNT(*) AS n FROM tracks
+                \(hide ? "WHERE is_duplicate = 0" : "") GROUP BY folder_id
+                """)
+            let folders: [Int64: Int] = Dictionary(uniqueKeysWithValues: counts.map { ($0["folder_id"], $0["n"]) })
+            return (artists, albums, folders.values.reduce(0, +), folders)
         }
     }
 
-    private func albumEntities(in db: Database) throws -> [AlbumEntity] {
+    private func albumEntities(in db: Database, hideDuplicates: Bool) throws -> [AlbumEntity] {
         // Prefer the album's primary artist from the album_artists junction
         // (which findOrCreateAlbum populates, including "Various Artists" for compilations)
         // before falling back to per-track tag aggregates.
@@ -66,7 +74,7 @@ extension DatabaseManager {
             SELECT
                 albums.id,
                 albums.title,
-                albums.total_tracks,
+                COUNT(*) AS total_tracks,
                 albums.release_year,
                 COALESCE(SUM(tracks.duration), 0) as totalDuration,
                 MIN(COALESCE(json_extract(tracks.cue_segment, '$.albumSourcePath'), json_extract(tracks.cue_segment, '$.sourcePath'), tracks.path)) as representativeTrackPath,
@@ -84,8 +92,7 @@ extension DatabaseManager {
                 ) as artistName,
                 albums.created_at
             FROM albums
-            LEFT JOIN tracks ON albums.id = tracks.album_id AND tracks.is_duplicate = 0
-            WHERE albums.total_tracks > 0
+            JOIN tracks ON albums.id = tracks.album_id \(hideDuplicates ? "AND tracks.is_duplicate = 0" : "")
             GROUP BY albums.id
             ORDER BY albums.sort_title
         """
@@ -137,7 +144,7 @@ extension DatabaseManager {
     func getArtistFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 let duplicateClause = hideDuplicates ? "AND t.is_duplicate = 0" : ""
                 
                 let sql = """
@@ -178,7 +185,7 @@ extension DatabaseManager {
     func getAlbumFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 
                 let duplicateClause = hideDuplicates ? "AND t.is_duplicate = 0" : ""
                 let sql = """
@@ -217,7 +224,7 @@ extension DatabaseManager {
     func getAlbumArtistFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 let duplicateClause = hideDuplicates ? "AND t.is_duplicate = 0" : ""
                 
                 let sql = """
@@ -258,7 +265,7 @@ extension DatabaseManager {
     func getComposerFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 let duplicateClause = hideDuplicates ? "AND t.is_duplicate = 0" : ""
                 
                 let sql = """
@@ -299,7 +306,7 @@ extension DatabaseManager {
     func getGenreFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 let duplicateClause = hideDuplicates ? "AND is_duplicate = 0" : ""
                 
                 let sql = """
@@ -335,7 +342,7 @@ extension DatabaseManager {
     func getDecadeFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 let duplicateClause = hideDuplicates ? "AND is_duplicate = 0" : ""
                 
                 let sql = """
@@ -366,7 +373,7 @@ extension DatabaseManager {
     func getYearFilterItems() -> [LibraryFilterItem] {
         do {
             return try dbQueue.read { db in
-                let hideDuplicates = UserDefaults.standard.bool(forKey: "hideDuplicateTracks")
+                let hideDuplicates = AppPreferences.hideDuplicates
                 let duplicateClause = hideDuplicates ? "AND is_duplicate = 0" : ""
                 
                 let sql = """

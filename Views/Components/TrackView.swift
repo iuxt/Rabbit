@@ -13,7 +13,7 @@ struct TrackView: View {
     var sortContext: TrackSortContext = .library
     var queuePlayBehavior: QueuePlayBehavior = .replace
 
-    @AppStorage("trackTableRowSize")
+    @AppStorage(AppPreferences.Key.trackTableRowSize)
     private var tableRowSize: TableRowSize = .expanded
 
     var body: some View {

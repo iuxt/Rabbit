@@ -152,7 +152,7 @@ struct EqualizerView: View {
     // MARK: - Helper Methods
     
     private func loadSavedCustomGains() -> [Float] {
-        if let gains = UserDefaults.standard.array(forKey: "customEQGains") as? [Float],
+        if let gains = UserDefaults.standard.array(forKey: AppPreferences.Key.customEQGains) as? [Float],
            gains.count == 10 {
             return gains
         }
@@ -164,7 +164,7 @@ struct EqualizerView: View {
         stereoWideningEnabled = playbackManager.isStereoWideningEnabled()
         preampGain = playbackManager.getPreamp()
 
-        if let presetRawValue = UserDefaults.standard.string(forKey: "eqPreset") {
+        if let presetRawValue = UserDefaults.standard.string(forKey: AppPreferences.Key.eqPreset) {
             if presetRawValue == "custom" {
                 isCustomMode = true
                 customGains = loadSavedCustomGains()
@@ -189,7 +189,7 @@ struct EqualizerView: View {
 
     private func handleGainChange() {
         isCustomMode = true
-        UserDefaults.standard.set(customGains, forKey: "customEQGains")
+        UserDefaults.standard.set(customGains, forKey: AppPreferences.Key.customEQGains)
         playbackManager.applyEQCustom(gains: customGains)
     }
 }

@@ -78,7 +78,7 @@ final class DesktopLyricsWindowManager: NSObject {
 
     func applyCurrentSettings() {
         guard let window else { return }
-        window.ignoresMouseEvents = UserDefaults.standard.bool(forKey: "desktopLyricsClickThrough")
+        window.ignoresMouseEvents = UserDefaults.standard.bool(forKey: AppPreferences.Key.desktopLyricsClickThrough)
         window.level = .floating
     }
 

@@ -67,12 +67,12 @@ struct ContentView: View {
         
     @AppStorage(ShortcutSettings.storageKey) private var shortcuts = ShortcutSettings()
 
-    @AppStorage("showFoldersTab")
-    private var showFoldersTab = true
-    @AppStorage("useArtworkColors")
-    private var useArtworkColors = true
-    @AppStorage("tintNowPlayingBackground")
-    private var tintNowPlayingBackground = true
+    @AppStorage(AppPreferences.Key.showFoldersTab)
+    private var showFoldersTab = AppPreferences.Default.showFoldersTab
+    @AppStorage(AppPreferences.Key.useArtworkColors)
+    private var useArtworkColors = AppPreferences.Default.useArtworkColors
+    @AppStorage(AppPreferences.Key.tintNowPlayingBackground)
+    private var tintNowPlayingBackground = AppPreferences.Default.tintNowPlayingBackground
     @Environment(\.colorScheme)
     private var colorScheme
 
@@ -95,7 +95,7 @@ struct ContentView: View {
     @State private var selectedHomeSidebarItem: HomeSidebarItem?
     @State private var selectedPlaylist: Playlist?
     @State private var selectedFolderNode: FolderNode?
-    @AppStorage("librarySelectedFilterType")
+    @AppStorage(AppPreferences.Key.librarySelectedFilterType)
     private var libraryFilterType: LibraryFilterType = .artists
     @State private var libraryFilterItem: LibraryFilterItem?
     @State private var libraryFilteredItems: [LibraryFilterItem] = []

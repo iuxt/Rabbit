@@ -14,7 +14,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Apply color mode very early, before any windows are shown. Compared
         // case-insensitively so registered defaults or any legacy values match.
-        let colorMode = (UserDefaults.standard.string(forKey: "colorMode") ?? "auto").lowercased()
+        let colorMode = (UserDefaults.standard.string(forKey: AppPreferences.Key.colorMode) ?? "auto").lowercased()
 
         switch colorMode {
         case "light":
@@ -27,8 +27,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // Check user preference for background running
-        let closeToMenubar = UserDefaults.standard.bool(forKey: "closeToMenubar")
+        // The menu bar is only available after the library has opened.
+        guard AppCoordinator.shared != nil else { return true }
+        let closeToMenubar = UserDefaults.standard.bool(forKey: AppPreferences.Key.closeToMenubar)
         
         // If closeToMenubar is true, keep running in background, otherwise terminate the app.
         return !closeToMenubar
@@ -165,7 +166,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
         // Prevent creating new windows when clicking dock icon
-        if UserDefaults.standard.bool(forKey: "closeToMenubar") {
+        if UserDefaults.standard.bool(forKey: AppPreferences.Key.closeToMenubar) {
             // If we have a window, show it
             if let window = WindowManager.shared.mainWindow {
                 NSApp.setActivationPolicy(.regular)
@@ -383,32 +384,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     static func registerUserDefaultsDefaults() {
-        let defaults: [String: Any] = [
-            "closeToMenubar": true,
-            "startAtLogin": false,
-            "hideDuplicateTracks": false,
-            "autoScanInterval": "every60Minutes",
-            "colorMode": "Auto",
-            "showFoldersTab": true,
-            "showTrackTechnicalInfo": true,
-            "tintPlaybackControls": true,
-            "tintNowPlayingBackground": true,
-            "playerBarBackgroundStyle": "Full width",
-            "discoverUpdateInterval": "weekly",
-            "discoverTrackCount": 50,
-            "menuBarLyricsEnabled": false,
-            "menuBarLyricsWidth": 200.0,
-            "menuBarLyricsScroll": true,
-            "menuBarLyricsShowTrack": true,
-            "desktopLyricsEnabled": false,
-            "desktopLyricsClickThrough": false,
-            "desktopLyricsFontName": LyricsFontSettings.systemFontName,
-            DesktopLyricsWindowManager.scaleKey: 1.0,
-            "immersiveLyricsFontName": LyricsFontSettings.systemFontName,
-            "immersiveLyricsFontSize": 20.0,
-            "appLanguage": AppLanguage.system.rawValue,
-            MediaBackend.userDefaultsKey: true
-        ]
+        var defaults = AppPreferences.registeredDefaults
+        defaults[AppPreferences.Key.autoScanInterval] = AutoScanInterval.every60Minutes.rawValue
+        defaults[AppPreferences.Key.discoverUpdateInterval] = DiscoverUpdateInterval.weekly.rawValue
+        defaults[AppPreferences.Key.colorMode] = "Auto"
+        defaults[AppPreferences.Key.playerBarBackgroundStyle] = PlayerBarBackgroundStyle.fullWidth.rawValue
+        defaults[AppPreferences.Key.desktopLyricsFontName] = LyricsFontSettings.systemFontName
+        defaults[AppPreferences.Key.immersiveLyricsFontName] = LyricsFontSettings.systemFontName
+        defaults[DesktopLyricsWindowManager.scaleKey] = 1.0
+        defaults[AppLanguage.userDefaultsKey] = AppLanguage.system.rawValue
+        defaults[MediaBackend.userDefaultsKey] = true
 
         DesktopLyricsWindowManager.migrateWindowScale(in: .standard)
         UserDefaults.standard.register(defaults: defaults)

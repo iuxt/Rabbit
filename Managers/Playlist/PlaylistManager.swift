@@ -76,6 +76,8 @@ final class PlaylistManager: ObservableObject {
     }
 
     func reloadAfterLibraryReset() {
+        PlaylistSortManager.shared.reset()
+        UserDefaults.standard.removeObject(forKey: AppPreferences.Key.playlistSidebarOrder)
         loadedSmartPlaylistIDs.removeAll()
         currentPlaylist = nil
         smartPlaylistToEdit = nil
@@ -143,6 +145,23 @@ final class PlaylistManager: ObservableObject {
         }
     }
     
+    func refreshDuplicateVisibility() {
+        updateSmartPlaylists()
+        let frozen = playlists.filter { $0.type == .smart && $0.smartCriteria?.autoUpdate == false }
+        guard !frozen.isEmpty, let database = libraryManager?.databaseManager else { return }
+        Task {
+            let counts = await Task.detached { database.loadAllPlaylists() }.value
+            for playlist in frozen {
+                if loadedSmartPlaylistIDs.contains(playlist.id) || smartPlaylistLoads[playlist.id] != nil {
+                    await loadSmartPlaylistTracks(playlist, forceReload: true)
+                } else if let index = playlists.firstIndex(where: { $0.id == playlist.id && $0.smartCriteria == playlist.smartCriteria }),
+                          let value = counts.first(where: { $0.id == playlist.id }) {
+                    playlists[index].trackCount = value.trackCount
+                }
+            }
+        }
+    }
+
     /// Load all playlists from database
     func loadPlaylists() {
         guard let dbManager = libraryManager?.databaseManager else {
@@ -159,7 +178,7 @@ final class PlaylistManager: ObservableObject {
     }
 
     func reloadFileBackedPlaylists() {
-        guard let libraryManager else { return }
+        guard let libraryManager, libraryManager.folderLocationsReady else { return }
         invalidateFilePlaylistLoad()
 
         let folders = libraryManager.folders
@@ -217,7 +236,7 @@ final class PlaylistManager: ObservableObject {
 
     /// Keep system playlists first; user order is independent of storage type.
     func sortPlaylists(smart: [Playlist], regular: [Playlist]) -> [Playlist] {
-        let saved = UserDefaults.standard.stringArray(forKey: "playlistSidebarOrder") ?? []
+        let saved = UserDefaults.standard.stringArray(forKey: AppPreferences.Key.playlistSidebarOrder) ?? []
         let positions = Dictionary(saved.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return (smart + regular).sorted {
             if $0.isUserEditable != $1.isUserEditable { return !$0.isUserEditable }
@@ -232,7 +251,7 @@ final class PlaylistManager: ObservableObject {
 
     /// Reorder user playlists and persist the new order
     func reorderPlaylists(_ reorderedPlaylists: [Playlist]) {
-        UserDefaults.standard.set(reorderedPlaylists.map { $0.id.uuidString }, forKey: "playlistSidebarOrder")
+        UserDefaults.standard.set(reorderedPlaylists.map { $0.id.uuidString }, forKey: AppPreferences.Key.playlistSidebarOrder)
         playlists = reorderedPlaylists
     }
 }

@@ -3,14 +3,14 @@ import SwiftUI
 struct GeneralTabView: View {
     @EnvironmentObject var libraryManager: LibraryManager
 
-    @AppStorage("startAtLogin")
-    private var startAtLogin = false
+    @AppStorage(AppPreferences.Key.startAtLogin)
+    private var startAtLogin = AppPreferences.Default.startAtLogin
 
-    @AppStorage("closeToMenubar")
-    private var closeToMenubar = true
+    @AppStorage(AppPreferences.Key.closeToMenubar)
+    private var closeToMenubar = AppPreferences.Default.closeToMenubar
     
-    @AppStorage("hideDuplicateTracks")
-    private var hideDuplicateTracks: Bool = false
+    @AppStorage(AppPreferences.Key.hideDuplicateTracks)
+    private var hideDuplicateTracks: Bool = AppPreferences.Default.hideDuplicateTracks
     
     @AppStorage(MediaBackend.userDefaultsKey)
     private var useModernPlaybackEngine = true

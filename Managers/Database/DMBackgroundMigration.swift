@@ -54,6 +54,18 @@ extension DatabaseManager {
                 await loadKnownArtistsAndRebuild(progress: progress)
             case Self.albumArtistBackfillIdentifier:
                 await backfillAlbumArtists(progress: progress)
+            case "v22_album_identity":
+                do {
+                    ArtistParser.loadKnownArtists()
+                    defer { ArtistParser.unloadKnownArtists() }
+                    try await dbQueue.write { db in
+                        try self.repairAlbumIdentities(in: db)
+                        try db.execute(sql: "UPDATE background_migrations SET completed_at = ? WHERE identifier = ?",
+                                       arguments: [Date(), identifier])
+                    }
+                } catch {
+                    Logger.error("Failed to repair album identities: \(error)")
+                }
             case "v21_repair_hidden_copies":
                 do {
                     try await dbQueue.write { db in
@@ -117,7 +129,7 @@ extension DatabaseManager {
     /// Rebuild all TrackArtist/AlbumArtist associations using updated parser
     private func rebuildArtistAssociations(checkpoint: KnownArtistsProgress?) async throws {
         let totalTracks = try await dbQueue.read { db in
-            try FullTrack.filter(FullTrack.Columns.isDuplicate == false).fetchCount(db)
+            try FullTrack.fetchCount(db)
         }
 
         guard totalTracks > 0 else {
@@ -143,7 +155,6 @@ extension DatabaseManager {
             if checkpoint == nil {
                 _ = try dbQueue.write { db in
                     try TrackArtist.deleteAll(db)
-                    try AlbumArtist.deleteAll(db)
                     try Artist.updateAll(db, Artist.Columns.totalTracks.set(to: 0), Artist.Columns.totalAlbums.set(to: 0))
                     try Album.updateAll(db, Album.Columns.totalTracks.set(to: 0))
                 }
@@ -157,7 +168,6 @@ extension DatabaseManager {
             while true {
                 let progress = try dbQueue.write { db -> KnownArtistsProgress? in
                     var request = FullTrack
-                        .filter(FullTrack.Columns.isDuplicate == false)
                         .order(FullTrack.Columns.trackId)
                     if let lastTrackID {
                         request = request.filter(FullTrack.Columns.trackId > lastTrackID)
@@ -169,8 +179,16 @@ extension DatabaseManager {
                     try TrackArtist.filter(ids.contains(TrackArtist.Columns.trackId)).deleteAll(db)
                     for var track in tracks {
                         try self.processTrackArtists(track, in: db)
-                        try self.processTrackAlbum(&track, in: db)
+                        // Retain stable album IDs, including manually merged releases.
+                        if track.albumId == nil, let trackID = track.trackId {
+                            try self.processTrackAlbum(&track, in: db)
+                            if let albumID = track.albumId {
+                                try db.execute(sql: "UPDATE tracks SET album_id = ? WHERE id = ?",
+                                               arguments: [albumID, trackID])
+                            }
+                        }
                     }
+                    try self.rebuildAlbumArtists(albumIDs: Set(tracks.compactMap(\.albumId)), in: db)
                     let next = KnownArtistsProgress(offset: offset + tracks.count, lastTrackID: lastID)
                     let json = String(decoding: try JSONEncoder().encode(next), as: UTF8.self)
                     try db.execute(
@@ -243,8 +261,8 @@ extension DatabaseManager {
             _ = try dbQueue.write { db in
                 for (pinnedId, albumName) in pinnedAlbums {
                     let normalizedTitle = Album.normalizeTitle(albumName)
-                    if let album = try Album.filter(Album.Columns.normalizedTitle == normalizedTitle).fetchOne(db),
-                       let newId = album.id {
+                    let matches = try Album.filter(Album.Columns.normalizedTitle == normalizedTitle).limit(2).fetchAll(db)
+                    if matches.count == 1, let newId = matches.first?.id {
                         try PinnedItem.filter(PinnedItem.Columns.id == pinnedId)
                             .updateAll(db, PinnedItem.Columns.albumId.set(to: newId))
                     }

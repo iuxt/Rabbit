@@ -87,7 +87,7 @@ struct TrackTableView: View {
 
                     performBackgroundSort(with: newValue)
 
-                    saveSortOrderToUserDefaults(newValue, key: "trackTableSortOrder")
+                    saveSortOrderToUserDefaults(newValue, key: AppPreferences.Key.trackTableSortOrder)
 
                     NotificationCenter.default.post(
                         name: .trackTableSortChanged,
@@ -190,7 +190,7 @@ struct TrackTableView: View {
         let order: [KeyPathComparator<Track>]
         if sortContext == .search || entityID != nil || playlistID != nil {
             order = sortContext.normalized(sortOrder)
-        } else if let savedSort = UserDefaults.standard.dictionary(forKey: "trackTableSortOrder"),
+        } else if let savedSort = UserDefaults.standard.dictionary(forKey: AppPreferences.Key.trackTableSortOrder),
                   let key = savedSort["key"] as? String,
                   let ascending = savedSort["ascending"] as? Bool,
                   let field = TrackSortField.from(storageKey: key) {
@@ -268,7 +268,7 @@ struct TrackTableView: View {
         }
     }
 
-    private func saveSortOrderToUserDefaults(_ sortOrder: [KeyPathComparator<Track>], key: String = "trackTableSortOrder") {
+    private func saveSortOrderToUserDefaults(_ sortOrder: [KeyPathComparator<Track>], key: String = AppPreferences.Key.trackTableSortOrder) {
         let field = TrackSortField.detect(from: sortOrder)
         // Album/folder/playlist position sorts must not become the library default.
         guard sortContext != .search, playlistID == nil, TrackSortContext.library.normalized(sortOrder) == sortOrder else { return }

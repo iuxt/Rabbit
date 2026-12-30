@@ -18,7 +18,7 @@ extension DatabaseManager {
         do {
             return try dbQueue.read { db in
                 let ftsQuery = buildFTS5Query(searchText)
-                let duplicateClause = UserDefaults.standard.bool(forKey: "hideDuplicateTracks") ? " AND t.is_duplicate = 0" : ""
+                let duplicateClause = AppPreferences.hideDuplicates ? " AND t.is_duplicate = 0" : ""
 
                 return try Track.fetchAll(
                     db,
@@ -57,7 +57,7 @@ extension DatabaseManager {
 
                 // Respect the "hide duplicate songs" setting so playlist search results
                 // match what the rest of the library shows.
-                let duplicateClause = UserDefaults.standard.bool(forKey: "hideDuplicateTracks") ? " AND t.is_duplicate = 0" : ""
+                let duplicateClause = AppPreferences.hideDuplicates ? " AND t.is_duplicate = 0" : ""
 
                 // Build the WHERE clause based on exclusions
                 let whereClause: String
@@ -133,7 +133,7 @@ extension DatabaseManager {
             .joined(separator: " OR ")
         let matchClause = Array(repeating: "(\(orClause))", count: shortTokens.count).joined(separator: " AND ")
 
-        let duplicateClause = UserDefaults.standard.bool(forKey: "hideDuplicateTracks") ? " AND t.is_duplicate = 0" : ""
+        let duplicateClause = AppPreferences.hideDuplicates ? " AND t.is_duplicate = 0" : ""
 
         let excludeClause: String
         let excludeArgs: [Int64]

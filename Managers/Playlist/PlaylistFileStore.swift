@@ -13,19 +13,14 @@ final class PlaylistFileStore {
         self.fileManager = fileManager
     }
 
-    /// Untagged M3Us use their path as identity. Remember a moved root without
-    /// modifying playlist files as a side effect of a library scan.
-    static func rememberRelocatedPlaylists(from oldRoot: URL, to newRoot: URL) {
-        var identities = UserDefaults.standard.dictionary(forKey: "relocatedPlaylistIDs") as? [String: String] ?? [:]
-        for file in M3UPlaylistCodec.playlistFiles(in: newRoot) {
-            let oldFile = M3UPlaylistCodec.playlistDirectory(in: oldRoot).appendingPathComponent(file.lastPathComponent)
-            identities[file.standardizedFileURL.path] = identities[oldFile.standardizedFileURL.path]
-                ?? UUID.stablePlaylistID(for: oldFile.standardizedFileURL.path).uuidString
-        }
-        UserDefaults.standard.set(identities, forKey: "relocatedPlaylistIDs")
-    }
-
     func loadPlaylists(from folders: [Folder], databaseManager: DatabaseManager) async -> LoadResult {
+        let identities: [String: UUID]
+        do {
+            identities = try await databaseManager.playlistLocations()
+        } catch {
+            Logger.error("Failed to read relocated playlists: \(error)")
+            return LoadResult(playlists: [], missingEntries: [:])
+        }
         var playlists: [Playlist] = []
         var missingEntries: [URL: [String]] = [:]
         var usedNames = Set<String>()
@@ -54,7 +49,8 @@ final class PlaylistFileStore {
                     )
                     playlist.trackCount = matched.tracks.count
                     playlist.dateModified = modificationDate(for: fileURL) ?? Date()
-                    playlist = playlist.withStableFileBackedID(for: fileURL)
+                    let path = fileURL.standardizedFileURL.path
+                    playlist.id = identities[path] ?? UUID.stablePlaylistID(for: path)
                     if let storedID = M3UPlaylistCodec.persistedID(in: content) {
                         persistedIndices.append(playlists.count)
                         playlist.id = storedID
@@ -300,18 +296,8 @@ enum PlaylistFileStoreError: LocalizedError {
     }
 }
 
-extension Playlist {
-    func withStableFileBackedID(for fileURL: URL) -> Playlist {
-        var copy = self
-        let path = fileURL.standardizedFileURL.path
-        let identities = UserDefaults.standard.dictionary(forKey: "relocatedPlaylistIDs") as? [String: String] ?? [:]
-        copy.id = identities[path].flatMap(UUID.init(uuidString:)) ?? UUID.stablePlaylistID(for: path)
-        return copy
-    }
-}
-
 extension UUID {
-    fileprivate static func stablePlaylistID(for value: String) -> UUID {
+    static func stablePlaylistID(for value: String) -> UUID {
         let digest = SHA256.hash(data: Data(value.utf8))
         var bytes = Array(digest.prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x50

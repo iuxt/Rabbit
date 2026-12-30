@@ -8,7 +8,7 @@
 import Foundation
 
 extension LibraryManager {
-    func loadMusicLibrary() {
+    func loadMusicLibrary(initialFolders: [Folder]? = nil) {
         guard folderLocationTask == nil else { return }
         Logger.info("Loading music library from database...")
 
@@ -16,7 +16,13 @@ extension LibraryManager {
         folderTrackCounts.removeAll()
 
         // Load folders and resolve their bookmarks
-        let dbFolders = databaseManager.getAllFolders()
+        let dbFolders: [Folder]
+        do {
+            dbFolders = try initialFolders ?? databaseManager.readFolders()
+        } catch {
+            Logger.error("Failed to refresh folders: \(error)")
+            return
+        }
         var resolvedFolders: [Folder] = []
         var foldersNeedingRefresh: [Folder] = []
         var relocations: [(original: Folder, updated: Folder)] = []
@@ -108,12 +114,6 @@ extension LibraryManager {
             folderLocationTask = Task { @MainActor in
                 do {
                     try await databaseManager.relocateFolders(pending)
-                    for relocation in pending {
-                        await Task.detached(priority: .utility) {
-                            PlaylistFileStore.rememberRelocatedPlaylists(from: relocation.original.url,
-                                                                        to: relocation.updated.url)
-                        }.value
-                    }
                     folderLocationTask = nil
                     folderLocationsReady = true
                     await loadPinnedItems()
@@ -137,6 +137,7 @@ extension LibraryManager {
         folderLocationsReady = true
         tracks = []
 
+        Task { await loadPinnedItems() }
         loadLibraryCategories()
         updateSearchResults()
         libraryLoadNotificationPending = true
@@ -194,12 +195,21 @@ extension LibraryManager {
                 self.entityLoadTask = nil
                 self.cachedArtistEntities = snapshot.artists
                 self.cachedAlbumEntities = snapshot.albums
+                self.applyFolderCounts(snapshot.folderCounts)
                 self.publishCounts(trackCount: snapshot.trackCount, notify: notify)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.entityLoadTask = nil
                 Logger.error("Failed to load library entities: \(error)")
             }
+        }
+    }
+
+    @MainActor
+    private func applyFolderCounts(_ counts: [Int64: Int]) {
+        for index in folders.indices {
+            let count = folders[index].id.flatMap { counts[$0] } ?? 0
+            if folders[index].trackCount != count { folders[index].trackCount = count }
         }
     }
 
@@ -214,6 +224,7 @@ extension LibraryManager {
             await entityLoadTask?.value
             await MainActor.run {
                 self.tracks = loaded
+                AppCoordinator.shared?.playlistManager.refreshDuplicateVisibility()
                 self.updateSearchResults()
                 NotificationCenter.default.post(name: .libraryDataDidChange, object: nil)
             }

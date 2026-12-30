@@ -9,8 +9,8 @@ APPEARANCE_SETTINGS="$ROOT_DIR/Views/Settings/AppearanceTabView.swift"
 APP_DELEGATE="$ROOT_DIR/Application/AppDelegate.swift"
 LOCALIZATION="$ROOT_DIR/Resources/Localizable.xcstrings"
 
-rg -n '@AppStorage\("immersiveLyricsFontName"\)' "$IMMERSIVE_VIEW" >/dev/null
-rg -n '@AppStorage\("immersiveLyricsFontSize"\)' "$IMMERSIVE_VIEW" >/dev/null
+rg -n '@AppStorage\(AppPreferences.Key.immersiveLyricsFontName\)' "$IMMERSIVE_VIEW" >/dev/null
+rg -n '@AppStorage\(AppPreferences.Key.immersiveLyricsFontSize\)' "$IMMERSIVE_VIEW" >/dev/null
 rg -n 'fontName: immersiveLyricsFontName == LyricsFontSettings\.systemFontName' "$IMMERSIVE_VIEW" >/dev/null
 rg -n 'fontSize: CGFloat\(immersiveLyricsFontSize\) \* layout\.scale' "$IMMERSIVE_VIEW" >/dev/null
 if rg -n 'showingLyricsSettings|lyricsSettingsPopover' "$IMMERSIVE_VIEW" >/dev/null; then
@@ -18,8 +18,8 @@ if rg -n 'showingLyricsSettings|lyricsSettingsPopover' "$IMMERSIVE_VIEW" >/dev/n
     exit 1
 fi
 
-rg -n '@AppStorage\("immersiveLyricsFontName"\)' "$APPEARANCE_SETTINGS" >/dev/null
-rg -n '@AppStorage\("immersiveLyricsFontSize"\)' "$APPEARANCE_SETTINGS" >/dev/null
+rg -n '@AppStorage\(AppPreferences.Key.immersiveLyricsFontName\)' "$APPEARANCE_SETTINGS" >/dev/null
+rg -n '@AppStorage\(AppPreferences.Key.immersiveLyricsFontSize\)' "$APPEARANCE_SETTINGS" >/dev/null
 rg -n 'Section\("Full Screen Lyrics"\)' "$APPEARANCE_SETTINGS" >/dev/null
 rg -n 'fontName: \$immersiveLyricsFontName' "$APPEARANCE_SETTINGS" >/dev/null
 rg -n 'fontSize: \$immersiveLyricsFontSize' "$APPEARANCE_SETTINGS" >/dev/null
@@ -31,8 +31,8 @@ rg -n '\.custom\(fontName, size: fontSize\)' "$TRACK_LYRICS_VIEW" >/dev/null
 rg -n 'NSFontManager\.shared\.availableFontFamilies' "$SETTINGS_CONTROLS" >/dev/null
 rg -n 'LyricsFontSettingsControls' "$SETTINGS_CONTROLS" >/dev/null
 
-rg -n '"immersiveLyricsFontName": LyricsFontSettings\.systemFontName' "$APP_DELEGATE" >/dev/null
-rg -n '"immersiveLyricsFontSize": 20\.0' "$APP_DELEGATE" >/dev/null
+rg -n 'AppPreferences.Key.immersiveLyricsFontName\] = LyricsFontSettings\.systemFontName' "$APP_DELEGATE" >/dev/null
+rg -n 'static let immersiveLyricsFontSize = 20\.0' "$ROOT_DIR/Utilities/AppPreferences.swift" >/dev/null
 jq -e '.strings["Full Screen Lyrics"].localizations["zh-Hans"].stringUnit.value == "全屏歌词"' \
     "$LOCALIZATION" >/dev/null
 
