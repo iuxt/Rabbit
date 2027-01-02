@@ -113,7 +113,8 @@ private struct LyricsTimingAdjustmentSheet: View {
     @State private var errorMessage: String?
 
     private var minimumOffset: Double {
-        max(-10, -floor((snapshot?.minimumTime ?? 0) * 10) / 10)
+        guard let time = snapshot?.minimumTime, time.isFinite, time > 0 else { return 0 }
+        return -floor(min(time, 10) * 10) / 10
     }
 
     var body: some View {

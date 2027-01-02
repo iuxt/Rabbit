@@ -6,7 +6,8 @@ struct PlaylistDetailView: View {
     @EnvironmentObject var playlistManager: PlaylistManager
     @State private var selectedTrackID: UUID?
     @State private var gradientColors: [Color] = []
-    @State private var artworkData: Data?
+    @State private var collage: PlaylistCollage?
+    @State private var artworkRevision = 0
 
     @AppStorage(AppPreferences.Key.useArtworkColors)
     private var useArtworkColors = AppPreferences.Default.useArtworkColors
@@ -44,8 +45,19 @@ struct PlaylistDetailView: View {
                 playlistContent
             }
             .task(id: playlistArtworkTaskID) {
-                artworkData = await playlist.warmArtworkCacheIfNeeded()
+                let updated = await playlist.loadArtworkCollage()
+                guard !Task.isCancelled else { return }
+                collage = updated
                 updateGradientColors()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .downloadedArtworkDidChange)) { notice in
+                guard let url = notice.object as? URL,
+                      playlist.tracks.contains(where: { $0.artworkSourceURL == url || $0.cueSegment?.sheetURL == url })
+                else { return }
+                artworkRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .libraryDataDidChange)) { _ in
+                artworkRevision &+= 1
             }
             .onChange(of: playlistID) {
                 // Fired when this view is reused for a different playlist.
@@ -111,8 +123,8 @@ struct PlaylistDetailView: View {
 
     private var playlistArtwork: some View {
         Group {
-            if let artworkData,
-               let nsImage = NSImage(data: artworkData) {
+            if let collage,
+               let nsImage = NSImage(data: collage.data) {
                 Image(nsImage: nsImage)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -354,24 +366,19 @@ struct PlaylistDetailView: View {
     // MARK: - Action Methods
 
     private func updateGradientColors() {
-        guard useArtworkColors,
-              let playlist = playlist,
-              let artworkData = artworkData else {
+        guard useArtworkColors, let collage else {
             gradientColors = []
             return
         }
         gradientColors = ImageUtils.cachedBackgroundGradientColors(
-            id: playlist.id,
-            imageData: artworkData,
+            id: collage.id,
+            imageData: collage.data,
             isDark: colorScheme == .dark
         )
     }
 
     private var playlistArtworkTaskID: String {
-        // Order-independent signature of the cover-feeding tracks, so the collage + gradient
-        // only recompute when the cover content actually changes, not on reorder or other
-        // unrelated edits (dateModified/track count).
-        playlist?.artworkSignature ?? "nil"
+        "\(playlist?.artworkSignature ?? "nil")-\(artworkRevision)"
     }
 
     private func loadSortPreference() {

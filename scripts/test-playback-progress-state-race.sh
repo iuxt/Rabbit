@@ -30,7 +30,7 @@ if "self.activeDecoder === decoder" not in finish_body or "self.activeDecoder = 
     raise SystemExit("Only the current decoder may finish, exactly once.")
 if "audioPlayerEndOfAudio(" in source or "renderingComplete decoder:" not in source:
     raise SystemExit("Use decoder-specific rendering completion and let SFB stop the engine.")
-play = source[source.index("func play(url:"):source.index("if shouldPreBuffer {")]
+play = source[source.index("private func loadDecoder("):source.index("/// Pause playback")]
 if "state = .ready" not in play:
     raise SystemExit("A direct load must notify readiness even when replacing a paused track.")
 
@@ -130,7 +130,8 @@ import Foundation
 typealias AudioEntryId = Int
 enum AudioPlayerState { case ready, playing, paused, stopped }
 enum SFBPlayerPlaybackState { case playing, paused, stopped }
-enum Reason { case eof, userAction }
+enum Reason { case eof, userAction, error }
+enum Failure { case engineError(Error) }
 protocol PCMDecoding: AnyObject {}
 struct InputSource {
     enum Flags { case loadFilesInMemory }
@@ -138,18 +139,27 @@ struct InputSource {
     static let gate = DispatchSemaphore(value: 0)
     static let entered = DispatchSemaphore(value: 0)
     init(for url: URL, flags: Flags) throws {
+        if url.lastPathComponent == "fallback-error" { throw CocoaError(.fileReadUnknown) }
         Self.entered.signal()
         Self.gate.wait()
         if url.lastPathComponent == "fallback" { throw CocoaError(.fileReadUnknown) }
     }
 }
 final class AudioDecoder: PCMDecoding {
-    init(url: URL) throws {}
-    init(inputSource: InputSource) throws {}
+    static let discarded = DispatchSemaphore(value: 0)
+    static func waitForDiscard() -> Bool { discarded.wait(timeout: .now() + 2) == .success }
+    let delayed: Bool
+    init(url: URL) throws {
+        precondition(!Thread.isMainThread)
+        if url.lastPathComponent.hasSuffix("-error") { throw CocoaError(.fileReadUnknown) }
+        delayed = url.lastPathComponent != "fixture"
+    }
+    init(inputSource: InputSource) throws { delayed = true }
+    func open() throws { precondition(!Thread.isMainThread) }
+    deinit { if delayed { Self.discarded.signal() } }
 }
-enum Logger { static func info(_ s: String) {}; static func warning(_ s: String) {} }
+enum Logger { static func info(_ s: String) {}; static func warning(_ s: String) {}; static func error(_ s: String) {} }
 final class Player {
-    weak var owner: Backend?
     var decoder: (any PCMDecoding)?
     var starts = 0
     var playbackState: SFBPlayerPlaybackState { .stopped }
@@ -160,6 +170,7 @@ final class Player {
 final class Delegate {
     var paused = 0, finished: [Int] = []
     func backendDidStartPlaying(with entryId: Int) {}
+    func backendUnexpectedError(error: Failure, entryId: Int) {}
     func backendStateChanged(with state: AudioPlayerState, previous: AudioPlayerState) {
         if state == .paused { paused += 1 }
     }
@@ -174,15 +185,23 @@ final class Backend {
     let currentPlaybackProgress = 10.0, duration = 10.0
     let sfbPlayer = Player()
     let backendDelegate: Delegate? = Delegate()
-    static func shouldPreBuffer(url: URL) -> Bool { url.lastPathComponent != "fixture" }
-    func handlePlaybackError(_ error: Error, entryId: Int) { fatalError() }
+    static func shouldPreBuffer(url: URL) -> Bool {
+        precondition(!Thread.isMainThread)
+        if url.lastPathComponent == "slow" {
+            InputSource.entered.signal()
+            InputSource.gate.wait()
+            return false
+        }
+        return ["network", "fallback", "fallback-error"].contains(url.lastPathComponent)
+    }
 SWIFT
 sed -n -e '/^    private(set) var state:/,/^    }/p' \
        -e '/^    func play(url:/,/^    }/p' \
        -e '/^    func pause()/,/^    }/p' \
        -e '/^    func stop()/,/^    }/p' \
        -e '/^    func handlePlaybackStateChanged(/,/^    }/p' \
-       -e '/^    private func startDecoder(/,/^    }/p' \
+       -e '/^    private func loadDecoder(/,/^    }/p' \
+       -e '/^    private func handlePlaybackError(/,/^    }/p' \
        -e '/^    func handleEndOfAudio(/,/^    }/p' Core/Playback/SFBPlaybackBackend.swift >> "$tmp/Backend.swift"
 cat >> "$tmp/Backend.swift" <<'SWIFT'
 }
@@ -190,16 +209,20 @@ cat >> "$tmp/Backend.swift" <<'SWIFT'
     static func drain() async {
         await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     }
+    @MainActor static func waitUntil(_ ready: () -> Bool) async {
+        for _ in 0..<2000 where !ready() { try! await Task.sleep(nanoseconds: 1_000_000) }
+        precondition(ready())
+    }
     @MainActor static func main() async {
         let backend = Backend(), url = URL(fileURLWithPath: "/fixture")
         let events = backend.backendDelegate!
         backend.play(url: url, entryId: 1, startPaused: true)
-        await drain()
+        await waitUntil { events.paused > 0 }
         let prior = events.paused, first = backend.sfbPlayer.decoder!
         backend.play(url: url, entryId: 2, startPaused: true)
-        await drain()
-        precondition(events.paused > prior)
+        await waitUntil { events.paused > prior }
         backend.play(url: url, entryId: 3)
+        await waitUntil { backend.state == .playing }
         let current = backend.sfbPlayer.decoder!
         backend.handleEndOfAudio(first)
         await drain()
@@ -209,25 +232,40 @@ cat >> "$tmp/Backend.swift" <<'SWIFT'
         await drain()
         precondition(backend.state == .stopped && events.finished == [3])
 
-        // Neither a successful load nor the direct-open fallback may play
-        // after pause. Weak deallocation proves the callback finished.
-        for name in ["network", "fallback"] {
-            var loading: Backend? = Backend()
-            let player = loading!.sfbPlayer
-            player.owner = loading
-            loading!.play(url: URL(fileURLWithPath: "/" + name), entryId: 4)
-            precondition(InputSource.entered.wait(timeout: .now() + 2) == .success)
-            loading!.handlePlaybackStateChanged(.stopped)
-            await drain()
-            precondition(loading!.state == .ready)
-            loading!.pause()
-            precondition(loading!.state == .stopped && loading!.currentEntryId == nil)
-            InputSource.gate.signal()
-            loading = nil
-            for _ in 0..<2000 where player.owner != nil { try! await Task.sleep(nanoseconds: 1_000_000) }
-            precondition(player.owner == nil && player.starts == 0)
+        for name in ["direct-error", "fallback-error"] {
+            let loading = Backend()
+            loading.play(url: url, entryId: 4)
+            await waitUntil { loading.state == .playing }
+            loading.play(url: URL(fileURLWithPath: "/" + name), entryId: 5)
+            precondition(loading.sfbPlayer.decoder == nil)
+            await waitUntil { loading.state == .stopped }
+            precondition(loading.sfbPlayer.decoder == nil && loading.backendDelegate!.finished == [5])
         }
-        print("Pre-buffer pause suppressed both the decoder and direct fallback.")
+
+        // Keep the backend alive until the stale decoder has actually been discarded.
+        for name in ["network", "fallback", "slow"] {
+            let loading = Backend()
+            loading.play(url: URL(fileURLWithPath: "/" + name), entryId: 6)
+            precondition(InputSource.entered.wait(timeout: .now() + 2) == .success)
+            loading.handlePlaybackStateChanged(.stopped)
+            await drain()
+            precondition(loading.state == .ready)
+            if name == "slow" {
+                loading.play(url: url, entryId: 7)
+                await waitUntil { loading.state == .playing }
+            } else {
+                loading.pause()
+                precondition(loading.state == .stopped && loading.currentEntryId == nil)
+            }
+            InputSource.gate.signal()
+            let discarded = await Task.detached {
+                AudioDecoder.waitForDiscard()
+            }.value
+            precondition(discarded)
+            precondition(loading.sfbPlayer.starts == (name == "slow" ? 1 : 0))
+            precondition(loading.currentEntryId == (name == "slow" ? 7 : nil))
+        }
+        print("Replacement errors stopped prior audio. Pause and rapid replacement suppressed stale opens.")
     }
 }
 SWIFT

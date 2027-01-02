@@ -60,6 +60,7 @@ final class ArtworkResolver {
     }
     func invalidateMemoryCache() {}
 }
+enum AudioFormat { static func isSupported(_ ext: String) -> Bool { ext.lowercased() == "flac" } }
 enum AlbumArtFormat {
     static let supportedExtensions = ["jpg", "jpeg", "png"]
     static let knownFilenames = ["cover", "folder", "album"]

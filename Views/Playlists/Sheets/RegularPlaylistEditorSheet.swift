@@ -549,7 +549,9 @@ extension RegularPlaylistEditorSheet {
                 playlistManager.renamePlaylist(current, newName: trimmedName)
             }
         } else {
-            guard await playlistManager.createRegularPlaylist(name: trimmedName, tracks: playlistTracks) != nil else { return }
+            guard await playlistManager.createRegularPlaylist(
+                name: trimmedName, tracks: playlistTracks, preserveOrder: didReorder
+            ) != nil else { return }
         }
         isPresented = false
     }

@@ -390,34 +390,32 @@ run_local_build() {
 
 # Notarize function (app or dmg)
 notarize() {
-    local file="$1"
-    local type="$2"
-    
+    local target="$1" type="$2" submission="$1"
     info "Notarizing $type (this may take 5-15 minutes)..."
-    
-    # Create zip if it's an app
-    if [[ "$file" == *.app ]]; then
-        local zip_path="${file}.zip"
-        ditto -c -k --keepParent "$file" "$zip_path"
-        file="$zip_path"
+
+    # Callers test this function's status, so errexit is disabled throughout.
+    if [[ "$target" == *.app ]]; then
+        submission="${target}.zip"
+        if ! ditto -c -k --keepParent "$target" "$submission"; then
+            rm -f "$submission"
+            error "Could not archive $type for notarization"
+            return 1
+        fi
     fi
-    
-    # Submit for notarization
-    if xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait; then
-        log "$type notarization completed"
-        
-        # Staple the ticket (use original path for .app)
-        local staple_target="${1}"
-        xcrun stapler staple "$staple_target"
-        
-        # Clean up zip if created
-        [[ "$file" == *.zip ]] && rm -f "$file"
-        return 0
-    else
+
+    local submitted=false
+    if xcrun notarytool submit "$submission" --keychain-profile "$NOTARY_PROFILE" --wait; then
+        submitted=true
+    fi
+    if [ "$submission" != "$target" ]; then rm -f "$submission" || return 1; fi
+    if [ "$submitted" != true ]; then
         error "$type notarization failed!"
-        [[ "$file" == *.zip ]] && rm -f "$file"
         return 1
     fi
+
+    xcrun stapler staple "$target" || return 1
+    xcrun stapler validate "$target" || return 1
+    log "$type notarization completed"
 }
 
 # Create DMG for specific architecture
@@ -438,7 +436,7 @@ create_installer() {
     run_build archive "$error_log" "$arch" \
         -archivePath "$archive_path" \
         -destination "generic/platform=macOS" \
-        MARKETING_VERSION="$VERSION"
+        MARKETING_VERSION="$VERSION" || return 1
     
     if [ ! -d "$archive_path" ]; then
         error "Archive failed for $display_name! Check $error_log for details"
@@ -468,7 +466,7 @@ EOF
         xcodebuild -exportArchive \
             -archivePath "$archive_path" \
             -exportPath "$export_path" \
-            -exportOptionsPlist "$BUILD_DIR/exportOptions.plist" &>/dev/null
+            -exportOptionsPlist "$BUILD_DIR/exportOptions.plist" &>/dev/null || return 1
     else
         # Export with development signing (free account)
         cat > "$BUILD_DIR/exportOptions.plist" <<EOF
@@ -485,7 +483,7 @@ EOF
         xcodebuild -exportArchive \
             -archivePath "$archive_path" \
             -exportPath "$export_path" \
-            -exportOptionsPlist "$BUILD_DIR/exportOptions.plist" &>/dev/null
+            -exportOptionsPlist "$BUILD_DIR/exportOptions.plist" &>/dev/null || return 1
     fi
     
     [ -d "$export_path/$APP_NAME.app" ] || { error "Export failed"; return 1; }
@@ -504,7 +502,7 @@ EOF
     # Step 5: Sign DMG if we have Developer ID
     if [ -n "$DEVELOPER_ID" ] && [ "$DEVELOPER_ID" != "-" ]; then
         info "Signing DMG..."
-        codesign --force --sign "$DEVELOPER_ID" "$dmg_path"
+        codesign --force --sign "$DEVELOPER_ID" "$dmg_path" || return 1
         
         if [ "$BYPASS_NOTARY" = false ]; then
             notarize "$dmg_path" "DMG" || return 1

@@ -125,17 +125,24 @@ final class Library: ObservableObject {
 }
 ''')
 smart = 'Managers/Playlist/PMSmartPlaylists.swift'
+manager = 'Managers/Playlist/PlaylistManager.swift'
+assert 'refreshAfterTrackRemoval(ids)' in block('Managers/Library/LMTrackTrash.swift', 'func removeTracksFromLibrary(')
 (out / 'Smart.swift').write_text('''import Foundation
-struct Track { let title: String }
+struct Track { let title: String; var id = UUID(); var trackId: Int64? }
+struct Backing {
+ struct Entry { let path: String; let rowID: UUID? }
+ var entries: [Entry]
+}
 struct SmartPlaylistCriteria: Equatable {
  struct Rule: Equatable { let field: String }
  var autoUpdate = true; var title: String; var sortBy: String?
  var rules: [Rule] = []
 }
 struct Playlist {
- enum Kind { case smart }
+ enum Kind { case smart, regular }
  let id: UUID; var name: String; var type = Kind.smart
  var smartCriteria: SmartPlaylistCriteria?; var tracks: [Track] = []; var trackCount = 0
+ var fileBacking: Backing?
 }
 enum PlaylistPlaybackError: Error { case notFound, changed }
 enum Logger { static func info(_ s: String) {}; static func error(_ s: String) {} }
@@ -145,7 +152,7 @@ enum Logger { static func info(_ s: String) {}; static func error(_ s: String) {
  var frozen: [Track] = []
  var savedRules: [String] = []
  var snapshotWrites: [[String]] = []
- func loadAllPlaylists() -> [Playlist] { [] }
+ nonisolated func loadAllPlaylists() -> [Playlist] { [] }
  func getSmartPlaylistTrackCounts(_ lists: [Playlist]) async -> [UUID:Int] {
   Dictionary(uniqueKeysWithValues: lists.map { ($0.id, 1) })
  }
@@ -180,6 +187,9 @@ enum NotificationManager {
  var smartPlaylistLoads: [UUID: (criteria: SmartPlaylistCriteria?, token: UUID)] = [:]
  var smartPlaylistPersistenceTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
  var libraryManager: LibraryManager? = LibraryManager()
+ var fileReloads = 0
+ func reloadFileBackedPlaylists() { fileReloads += 1 }
+''' + block(manager, '    func refreshAfterTrackRemoval(') + '\n' + block(manager, '    private func refreshSmartPlaylistMembership(') + '''
 ''' + block('Managers/Playlist/PlaylistManager.swift', '    func tracksForPlayback(') + '\n' + block(smart, '    func loadSmartPlaylistTracks(') + '\n' + block(smart, '    private func isCurrentSmartPlaylist(') + '\n' + block(smart, '    private func scheduleSmartPlaylistPersistence(').replace('private ', '') + '\n' + block(smart, '    func updateSmartPlaylists(') + '\n' + block(smart, '    private func persistSmartPlaylist(') + '''
 }
 @main struct Main {
@@ -267,6 +277,30 @@ enum NotificationManager {
   coldDB.frozen = [Track(title: "First"), Track(title: "Second")]
   let snapshot = try await cold.tracksForPlayback(playlistID: frozenNew.id)
   precondition(snapshot.map(\\.title) == ["First", "Second"] && coldDB.reads == 1)
+  let removed = Track(title: "Removed", trackId: 1)
+  let duplicate = Track(title: "Removed again", trackId: 1)
+  let kept = Track(title: "Kept", trackId: 2)
+  let rows = [removed, kept, duplicate]
+  let regular = Playlist(id: UUID(), name: "Mix", type: .regular, tracks: rows, trackCount: 3,
+     fileBacking: Backing(entries: [.init(path: "removed", rowID: removed.id),
+          .init(path: "offline", rowID: nil), .init(path: "kept", rowID: kept.id),
+          .init(path: "removed", rowID: duplicate.id)]))
+  frozenNew.tracks = rows
+  frozenNew.trackCount = 3
+  cold.playlists = [regular, frozenNew]
+  cold.currentPlaylist = frozenNew
+  coldDB.frozen = [Track(title: "From frozen snapshot", trackId: 2)]
+  cold.refreshAfterTrackRemoval([1])
+  let refreshed = cold.playlists[0]
+  precondition(refreshed.tracks.map(\\.id) == [kept.id] && refreshed.trackCount == 1 && cold.fileReloads == 1)
+  precondition(refreshed.fileBacking!.entries.map(\\.path) == ["removed","offline","kept","removed"])
+  precondition(refreshed.fileBacking!.entries.map(\\.rowID) == [nil,nil,kept.id,nil])
+  precondition(cold.currentPlaylist?.trackCount == 1 && cold.currentPlaylist?.tracks.first?.id == kept.id)
+  for _ in 0..<500 where cold.currentPlaylist?.tracks.first?.title != "From frozen snapshot" {
+   try await Task.sleep(nanoseconds: 1_000_000)
+  }
+  precondition(cold.currentPlaylist?.tracks.first?.title == "From frozen snapshot")
+  precondition(coldDB.reads == 1 && coldDB.snapshotWrites.isEmpty)
   // A previously empty viewed list still needs materialization after the first match.
   let live = PlaylistManager()
   let liveDB = live.libraryManager!.databaseManager
@@ -342,10 +376,20 @@ final class LibraryManager {
 # stub. A main-queue callback must still execute before the move completes.
 trash_path = 'Core/TrackTrashManager.swift'
 (out / 'Trash.swift').write_text('''import Foundation
-struct Track { let url = URL(fileURLWithPath: "/fixture/song.flac") }
+extension String { init(appLocalized value: String) { self = value } }
+struct Track {
+ let url = URL(fileURLWithPath: "/fixture/song.flac")
+ let trackId: Int64? = 1
+ let cueSegment: String? = nil
+}
 struct Folder {}
 enum Logger { static func error(_ message: String) {} }
+struct DatabaseManager {
+ let isScanning = false
+ func canTrashAudioFile(trackId: Int64, path: String) throws -> Bool { true }
+}
 @MainActor final class LibraryManager {
+ let databaseManager = DatabaseManager()
  var folders: [Folder] = []
  var removed = false
  func removeTrackFromLibrary(_ track: Track) async throws { removed = true }
@@ -357,7 +401,10 @@ enum Logger { static func error(_ message: String) {} }
  func restoreCurrentTrackAfterFailedTrashMove(_ snapshot: Bool?) {}
  func handleTrackMovedToTrash(_ track: Track) { advanced = true }
 }
-@MainActor final class PlaylistManager { func removeTrashedTrackFromQueue(_ track: Track) {} }
+@MainActor final class PlaylistManager {
+ func removeTrashedTrackFromQueue(_ track: Track) {}
+ func discardStaleTrack(_ track: Track) { fatalError("Unexpected stale track") }
+}
 @MainActor final class AppCoordinator {
  let libraryManager = LibraryManager()
  let playbackManager = PlaybackManager()
@@ -369,7 +416,8 @@ enum TrackTrashManager {
 + '\n' + block(trash_path, '    private struct TrashFileMoveResult').replace('private ', '')
 + '\n    @MainActor\n' + block(trash_path, '    private static func moveTrackCore(').replace('private ', '')
 + '''
- static func moveTrackFilesToTrash(audioURL: URL, folders: [Folder], deferSidecars: Bool) -> TrashFileMoveResult {
+ static func moveTrackFilesToTrash(audioURL: URL, folders: [Folder], deferSidecars: Bool, validate: () throws -> Bool) -> TrashFileMoveResult {
+  precondition(try! validate())
   precondition(!deferSidecars, "Single-file moves must still resolve sidecars immediately")
   precondition(!Thread.isMainThread, "Filesystem work must not run on the UI thread")
   precondition(gate.wait(timeout: .now() + 2) == .success, "Main queue was blocked by file I/O")

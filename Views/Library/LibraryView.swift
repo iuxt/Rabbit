@@ -12,7 +12,7 @@ struct LibraryView: View {
     private var trackTableRowSize: TableRowSize = .expanded
 
     @State private var selectedTrackID: UUID?
-    @State private var isViewReady = false
+    @State private var displayedFilter: LibraryFilterItem?
     @State private var trackTableSortOrder = [KeyPathComparator(\Track.title)]
     @State private var searchSortOrder: [KeyPathComparator<Track>] = []
     @State private var filterUpdateTask: Task<Void, Never>?
@@ -31,13 +31,13 @@ struct LibraryView: View {
         } else {
             tracksListView
                 .onAppear {
-                    if !libraryManager.globalSearchText.isEmpty || cachedFilteredTracks.isEmpty {
-                        updateFilteredTracks()
-                    }
+                    // The parent survives tab changes. Library notifications may
+                    // have arrived while this view and its query were suspended.
+                    updateFilteredTracks()
                 }
                 .onDisappear {
                     filterUpdateTask?.cancel()
-                    isViewReady = false
+                    displayedFilter = nil
                 }
                 .onChange(of: libraryManager.tracks) { _, newTracks in
                     if let currentItem = selectedFilterItem, currentItem.isAllItem {
@@ -90,7 +90,10 @@ struct LibraryView: View {
             Divider()
 
             // Tracks list content
-            if cachedFilteredTracks.isEmpty && !libraryManager.isSearching {
+            if libraryManager.globalSearchText.isEmpty, let item = selectedFilterItem,
+               !item.isAllItem, displayedFilter != item {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if cachedFilteredTracks.isEmpty && !libraryManager.isSearching {
                 emptyFilterView
             } else {
                 TrackView(
@@ -177,6 +180,7 @@ struct LibraryView: View {
         filterUpdateTask?.cancel()
 
         if !libraryManager.globalSearchText.isEmpty {
+            displayedFilter = nil
             var tracks = libraryManager.searchResults
 
             if let filterItem = selectedFilterItem, !filterItem.isAllItem {
@@ -187,6 +191,7 @@ struct LibraryView: View {
         } else {
             if let filterItem = selectedFilterItem {
                 if filterItem.isAllItem {
+                    displayedFilter = nil
                     cachedFilteredTracks = []
                 } else {
                     let filterType = selectedFilterType
@@ -194,7 +199,7 @@ struct LibraryView: View {
                     let albumId = filterItem.albumId
                     let libManager = libraryManager
 
-                    filterUpdateTask = Task {
+                    filterUpdateTask = Task { @MainActor in
                         if isRapidChange {
                             try? await Task.sleep(nanoseconds: TimeConstants.oneHundredMilliseconds)
                         }
@@ -205,21 +210,14 @@ struct LibraryView: View {
                             libManager.getTracksBy(filterType: filterType, value: filterValue, albumId: albumId)
                         }.value
 
-                        guard !Task.isCancelled else { return }
-
-                        await MainActor.run {
-                            guard libraryManager.globalSearchText.isEmpty,
-                                  selectedFilterType == filterType,
-                                  selectedFilterItem?.name == filterValue,
-                                  selectedFilterItem?.albumId == albumId else {
-                                return
-                            }
-
-                            self.cachedFilteredTracks = tracks
-                        }
+                        guard libraryManager.globalSearchText.isEmpty, !Task.isCancelled,
+                              selectedFilterType == filterType, selectedFilterItem == filterItem else { return }
+                        cachedFilteredTracks = tracks
+                        displayedFilter = filterItem
                     }
                 }
             } else {
+                displayedFilter = nil
                 cachedFilteredTracks = []
             }
         }

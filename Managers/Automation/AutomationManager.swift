@@ -10,8 +10,8 @@
 //
 // Managers are owned by `AppCoordinator` (not global singletons), so an intent's
 // `perform()` cannot read them from the SwiftUI environment. The accessors below
-// reach the running coordinator instead; they return nil before the app has
-// finished launching, in which case commands no-op gracefully.
+// reach the running coordinator instead; transport commands may no-op while launching.
+// Content commands and entity lookups always join the shared startup attempt.
 //
 
 import Foundation
@@ -24,5 +24,54 @@ final class AutomationManager {
 
     var playback: PlaybackManager? { AppCoordinator.shared?.playbackManager }
     var playlist: PlaylistManager? { AppCoordinator.shared?.playlistManager }
-    var library: LibraryManager? { AppCoordinator.shared?.libraryManager }
+
+    /// Bound the caller's wait even when a shared database or folder task
+    /// cannot be interrupted. Only reads belong here. Queue mutations happen
+    /// after a result is delivered, never in a late or cancelled lookup.
+    static func readLibrary<Value>(
+        timeout: Duration = .seconds(10),
+        _ read: @escaping @MainActor (AppCoordinator) async throws -> Value
+    ) async throws -> Value {
+        try Task.checkCancellation()
+        let (stream, result) = AsyncThrowingStream<Value, Error>.makeStream()
+        let lookup = Task {
+            do {
+                let coordinator = try await LibraryStartup.shared.readyCoordinator()
+                try Task.checkCancellation()
+                guard await coordinator.libraryManager.waitForFolderLocations() else {
+                    throw AutomationLibraryError.unavailable
+                }
+                try Task.checkCancellation()
+                result.yield(try await read(coordinator))
+                result.finish()
+            } catch {
+                result.finish(throwing: error)
+            }
+        }
+        let deadline = Task {
+            try await Task.sleep(for: timeout)
+            result.finish(throwing: AutomationLibraryError.timedOut)
+        }
+        defer {
+            lookup.cancel()
+            deadline.cancel()
+        }
+        for try await value in stream {
+            try Task.checkCancellation()
+            return value
+        }
+        throw CancellationError()
+    }
+}
+
+enum AutomationLibraryError: LocalizedError {
+    case unavailable, timedOut, noTracks
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: String(appLocalized: "Could not open the music library")
+        case .timedOut: String(appLocalized: "Timed out waiting for the music library. Please try again.")
+        case .noTracks: String(appLocalized: "No tracks found")
+        }
+    }
 }

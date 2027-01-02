@@ -43,7 +43,16 @@ final class MoveSpy:@unchecked Sendable {
   if remove {try FileManager.default.removeItem(at:url)}
  }
 }
+final class DatabaseManager {
+ var isScanning=false
+ var staleIDs=Set<Int64>()
+ func canTrashAudioFile(trackId:Int64,path:String) throws -> Bool {
+  precondition(!Thread.isMainThread)
+  return !staleIDs.contains(trackId)
+ }
+}
 @MainActor final class LibraryManager {
+ let databaseManager=DatabaseManager()
  var folders:[Folder]=[];var removals=0
  var batches:[[Track]]=[]
  func removeTracksFromLibrary(_ tracks:[Track]) async throws { batches.append(tracks) }
@@ -70,6 +79,7 @@ final class MoveSpy:@unchecked Sendable {
  func invalidatePlaybackRequests(){playbackRequestGeneration &+= 1}
  func cancelMetadataRestoreForPlaybackChange(){}
  func stopStateSaveTimer(){}
+ func stop(){currentTrack=nil;isPlaying=false;invalidatePlaybackRequests()}
  func updateNowPlayingInfo(){}
  func resetProgressResolution(engineProgress:Double){}
  func startPlayback(of full:Track,lightweightTrack:Track) {resumed+=1;currentTrack=lightweightTrack;isPlaying=true}
@@ -84,7 +94,7 @@ enum RepeatMode {case off,one,all}
  var currentQueue:[Track]=[];var currentQueueIndex=0;var repeatMode:RepeatMode = .off
  weak var audioPlayer:PlaybackManager?
 '''
-for signature in ['    private func isSameTrack(', '    func removeFromQueue(', '    func removeTrashedTrackFromQueue(']:
+for signature in ['    private func isSameTrack(', '    func removeFromQueue(', '    func removeTrashedTrackFromQueue(', '    func discardStaleTrack(']:
  s+=method('Managers/Playlist/PMQueue.swift',signature)
 s+=method('Managers/Playlist/PMPlayback.swift','    func playNextAfterRemovingCurrentTrack(')
 s+='''}
@@ -106,6 +116,10 @@ s+=method('Core/TrackTrashManager.swift','    private static func withLibraryFol
 s+='''
  static func notify(_ type:NotificationType,_ message:String) async {fatalError(message)}
  static func notifyBatchResult(_ results:[TrashMoveResult],coordinator:AppCoordinator) async {
+  if results.count==1 {
+   precondition(!results[0].audioMoved && results[0].preventedReason != nil)
+   return
+  }
   precondition(results.map(\\.libraryRemoved)==[true,false,true])
   precondition(results[1].fileMissing)
  }
@@ -127,6 +141,27 @@ import Foundation
   for name in ["Song.flac","Song.lrc","cover.jpg"] {try Data().write(to:root.appendingPathComponent(name))}
   let track=Track(trackId:1,url:audio)
   let spy=MoveSpy.shared
+  let stale=AppCoordinator()
+  AppCoordinator.shared=stale
+  stale.playbackManager.currentTrack=track
+  stale.playbackManager.isPlaying=false
+  stale.playlistManager.currentQueue=[track,track]
+  stale.libraryManager.databaseManager.isScanning=true
+  let duringScan=await TrackTrashManager.moveTrackCore(track,coordinator:stale)
+  precondition(!duringScan.audioMoved && duringScan.preventedReason != nil && spy.moved.isEmpty)
+  precondition(stale.playlistManager.currentQueue.count==2 && stale.playbackManager.currentTrack==track)
+  stale.libraryManager.databaseManager.isScanning=false
+  stale.libraryManager.databaseManager.staleIDs=[1]
+  let rejected=await TrackTrashManager.moveTrackCore(track,coordinator:stale)
+  precondition(!rejected.audioMoved && rejected.preventedReason != nil && spy.moved.isEmpty)
+  precondition(stale.playlistManager.currentQueue.isEmpty && stale.playbackManager.currentTrack==nil)
+  let relocated=Track(trackId:1,url:root.appendingPathComponent("Moved.flac"))
+  stale.playlistManager.currentQueue=[track,relocated]
+  stale.playlistManager.currentQueueIndex=1
+  stale.playbackManager.currentTrack=relocated
+  await TrackTrashManager.moveTracksToTrash([track])
+  precondition(stale.playlistManager.currentQueue==[relocated] && stale.playbackManager.currentTrack==relocated)
+  precondition(spy.moved.isEmpty && stale.libraryManager.batches.isEmpty && stale.libraryManager.removals==0)
   for scenario in 0..<3 {
    spy.reset(failing:scenario>0)
    let coordinator=AppCoordinator()

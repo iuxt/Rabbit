@@ -17,21 +17,19 @@ import Foundation
 enum AutomationLibrary {
     /// Distinct values for a category (artist/genre/decade/...), excluding the "All" row.
     @MainActor
-    static func values(for filterType: LibraryFilterType) -> [String] {
-        guard let library = AppCoordinator.shared?.libraryManager else { return [] }
-        return library.getLibraryFilterItems(for: filterType)
-            .filter { !$0.isAllItem }
-            .map(\.name)
-    }
-
-    /// Loose name match for spoken/typed resolution. Empty query returns everything
-    /// so Shortcuts can still present the full picker.
-    @MainActor
-    static func match(_ string: String, in filterType: LibraryFilterType) -> [String] {
-        let query = normalize(string)
-        let all = values(for: filterType)
-        guard !query.isEmpty else { return all }
-        return all.filter { normalize($0).contains(query) }
+    static func values(for filterType: LibraryFilterType) async throws -> [String] {
+        try await AutomationManager.readLibrary { coordinator in
+            let library = coordinator.libraryManager
+            let items: [LibraryFilterItem]
+            if let cached = library.cachedLibraryCategories[filterType] {
+                items = cached
+            } else {
+                items = await Task.detached(priority: .userInitiated) {
+                    library.getLibraryFilterItemsFromDatabase(for: filterType)
+                }.value
+            }
+            return items.filter { !$0.isAllItem }.map(\.name)
+        }
     }
 
     /// ArtistParser-style normalization: lowercased, diacritics folded, a leading
@@ -53,47 +51,33 @@ enum AutomationLibrary {
         return items.filter { normalize(name($0)).contains(query) }
     }
 
-    /// Albums resolved from entities (not bare titles) so `albumId` is preserved.
+    /// Wait for the actual cache load, including a replacement refresh. A
+    /// failed snapshot must not look like a successfully loaded empty library.
     @MainActor
-    static func albums() -> [AlbumAppEntity] {
-        albumEntities().map(AlbumAppEntity.init)
-    }
-
-    /// Raw album entities (the in-memory cache), so callers can filter by id/name
-    /// before mapping to AppEntities.
-    @MainActor
-    static func albumEntities() -> [AlbumEntity] {
-        AppCoordinator.shared?.libraryManager.albumEntities ?? []
-    }
-
-    /// Waits (bounded) until the entity caches are populated. The albumEntities cache
-    /// loads ~tens of ms after launch, so an album picker / Siri album lookup fired
-    /// during cold start could otherwise read an empty cache and fail to resolve.
-    /// No-op once the first load has completed (the common, warm-app case).
-    @MainActor
-    static func awaitAlbumsReady(timeoutMs: Int = 3000) async {
-        guard let library = AppCoordinator.shared?.libraryManager else { return }
-        var waited = 0
-        let stepMs = 50
-        while !library.entitiesLoaded && waited < timeoutMs {
-            try? await Task.sleep(nanoseconds: UInt64(stepMs) * 1_000_000)
-            waited += stepMs
-        }
-        if !library.entitiesLoaded {
-            Logger.warning("Automation: album entities not loaded after \(timeoutMs)ms; album picker/lookup may be empty")
+    static func albumEntities() async throws -> [AlbumEntity] {
+        try await AutomationManager.readLibrary { coordinator in
+            let library = coordinator.libraryManager
+            library.loadEntities()
+            while !library.entitiesLoaded {
+                guard let load = library.entityLoadTask else { throw AutomationLibraryError.unavailable }
+                await load.value
+                try Task.checkCancellation()
+            }
+            return library.albumEntities
         }
     }
 
     /// Picker suggestions for a category, mapped into its AppEntity.
     @MainActor
-    static func suggestions<E>(_ filterType: LibraryFilterType, _ make: (String) -> E) -> [E] {
-        values(for: filterType).map(make)
+    static func suggestions<E>(_ filterType: LibraryFilterType, _ make: (String) -> E) async throws -> [E] {
+        try await values(for: filterType).map(make)
     }
 
     /// Spoken/typed name matches for a category, mapped into its AppEntity.
     @MainActor
-    static func matches<E>(_ filterType: LibraryFilterType, _ string: String, _ make: (String) -> E) -> [E] {
-        match(string, in: filterType).map(make)
+    static func matches<E>(_ filterType: LibraryFilterType, _ string: String, _ make: (String) -> E) async throws -> [E] {
+        let all = try await values(for: filterType)
+        return filterByName(all, matching: string, name: { $0 }).map(make)
     }
 }
 
@@ -202,12 +186,12 @@ struct ArtistAppEntityQuery: EntityStringQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [ArtistAppEntity] {
-        AutomationLibrary.suggestions(.artists, ArtistAppEntity.init(name:))
+        try await AutomationLibrary.suggestions(.artists, ArtistAppEntity.init(name:))
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [ArtistAppEntity] {
-        AutomationLibrary.matches(.artists, string, ArtistAppEntity.init(name:))
+        try await AutomationLibrary.matches(.artists, string, ArtistAppEntity.init(name:))
     }
 }
 
@@ -244,23 +228,21 @@ struct AlbumAppEntity: AppEntity {
 struct AlbumAppEntityQuery: EntityStringQuery {
     @MainActor
     func entities(for ids: [String]) async throws -> [AlbumAppEntity] {
-        await AutomationLibrary.awaitAlbumsReady()
         let wanted = Set(ids)
-        return AutomationLibrary.albumEntities()
+        return try await AutomationLibrary.albumEntities()
             .filter { wanted.contains(AlbumAppEntity.id(for: $0)) }
             .map(AlbumAppEntity.init)
     }
 
     @MainActor
     func suggestedEntities() async throws -> [AlbumAppEntity] {
-        await AutomationLibrary.awaitAlbumsReady()
-        return AutomationLibrary.albums()
+        try await AutomationLibrary.albumEntities().map(AlbumAppEntity.init)
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [AlbumAppEntity] {
-        await AutomationLibrary.awaitAlbumsReady()
-        return AutomationLibrary.filterByName(AutomationLibrary.albumEntities(), matching: string, name: \.name)
+        let albums = try await AutomationLibrary.albumEntities()
+        return AutomationLibrary.filterByName(albums, matching: string, name: \.name)
             .map(AlbumAppEntity.init)
     }
 }
@@ -281,12 +263,12 @@ struct AlbumArtistAppEntityQuery: EntityStringQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [AlbumArtistAppEntity] {
-        AutomationLibrary.suggestions(.albumArtists, AlbumArtistAppEntity.init(name:))
+        try await AutomationLibrary.suggestions(.albumArtists, AlbumArtistAppEntity.init(name:))
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [AlbumArtistAppEntity] {
-        AutomationLibrary.matches(.albumArtists, string, AlbumArtistAppEntity.init(name:))
+        try await AutomationLibrary.matches(.albumArtists, string, AlbumArtistAppEntity.init(name:))
     }
 }
 
@@ -306,12 +288,12 @@ struct ComposerAppEntityQuery: EntityStringQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [ComposerAppEntity] {
-        AutomationLibrary.suggestions(.composers, ComposerAppEntity.init(name:))
+        try await AutomationLibrary.suggestions(.composers, ComposerAppEntity.init(name:))
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [ComposerAppEntity] {
-        AutomationLibrary.matches(.composers, string, ComposerAppEntity.init(name:))
+        try await AutomationLibrary.matches(.composers, string, ComposerAppEntity.init(name:))
     }
 }
 
@@ -331,12 +313,12 @@ struct GenreAppEntityQuery: EntityStringQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [GenreAppEntity] {
-        AutomationLibrary.suggestions(.genres, GenreAppEntity.init(name:))
+        try await AutomationLibrary.suggestions(.genres, GenreAppEntity.init(name:))
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [GenreAppEntity] {
-        AutomationLibrary.matches(.genres, string, GenreAppEntity.init(name:))
+        try await AutomationLibrary.matches(.genres, string, GenreAppEntity.init(name:))
     }
 }
 
@@ -356,12 +338,12 @@ struct DecadeAppEntityQuery: EntityStringQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [DecadeAppEntity] {
-        AutomationLibrary.suggestions(.decades, DecadeAppEntity.init(name:))
+        try await AutomationLibrary.suggestions(.decades, DecadeAppEntity.init(name:))
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [DecadeAppEntity] {
-        AutomationLibrary.matches(.decades, string, DecadeAppEntity.init(name:))
+        try await AutomationLibrary.matches(.decades, string, DecadeAppEntity.init(name:))
     }
 }
 
@@ -381,12 +363,12 @@ struct YearAppEntityQuery: EntityStringQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [YearAppEntity] {
-        AutomationLibrary.suggestions(.years, YearAppEntity.init(name:))
+        try await AutomationLibrary.suggestions(.years, YearAppEntity.init(name:))
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [YearAppEntity] {
-        AutomationLibrary.matches(.years, string, YearAppEntity.init(name:))
+        try await AutomationLibrary.matches(.years, string, YearAppEntity.init(name:))
     }
 }
 
@@ -405,22 +387,24 @@ struct PlaylistAppEntity: AppEntity {
 struct PlaylistEntityQuery: EntityStringQuery {
     @MainActor
     func entities(for identifiers: [UUID]) async throws -> [PlaylistAppEntity] {
-        await allPlaylists().filter { identifiers.contains($0.id) }
+        try await allPlaylists().filter { identifiers.contains($0.id) }
     }
 
     @MainActor
     func suggestedEntities() async throws -> [PlaylistAppEntity] {
-        await allPlaylists()
+        try await allPlaylists()
     }
 
     @MainActor
     func entities(matching string: String) async throws -> [PlaylistAppEntity] {
-        AutomationLibrary.filterByName(await allPlaylists(), matching: string, name: \.name)
+        AutomationLibrary.filterByName(try await allPlaylists(), matching: string, name: \.name)
     }
 
     @MainActor
-    private func allPlaylists() async -> [PlaylistAppEntity] {
-        (await AppCoordinator.shared?.playlistManager.loadedPlaylists() ?? [])
-            .map { PlaylistAppEntity(id: $0.id, name: $0.name) }
+    private func allPlaylists() async throws -> [PlaylistAppEntity] {
+        try await AutomationManager.readLibrary { coordinator in
+            await coordinator.playlistManager.loadedPlaylists()
+                .map { PlaylistAppEntity(id: $0.id, name: $0.name) }
+        }
     }
 }

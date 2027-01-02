@@ -64,8 +64,26 @@ do {
     fatalError("external edit was overwritten")
 } catch LyricsTimingAdjuster.Failure.fileChanged {}
 
+for invalid in ["-11s", "-11000ms", "infs", "NaNms", "1e300s", "1e300ms", "1000000000000:01"] {
+    let text = #"<tt><body><p begin="\#(invalid)">A</p><p begin="1s">B</p></body></tt>"#
+    let data = Data(text.utf8)
+    check(TTMLLyricsParser.parse(data).lines.map(\.text) == ["B"], "Playback kept \(invalid)")
+    try data.write(to: url)
+    do {
+        _ = try LyricsTimingAdjuster.load(at: url, source: .ttml, accessURL: nil)
+        fatalError("Editing accepted \(invalid)")
+    } catch LyricsTimingAdjuster.Failure.unsupportedTimestamp {}
+    check(try Data(contentsOf: url) == data, "Invalid TTML was modified")
+}
+try Data("[200000000000000:01]A".utf8).write(to: url)
+do {
+    _ = try LyricsTimingAdjuster.load(at: url, source: .lrc, accessURL: nil)
+    fatalError("An overflowing timestamp was accepted")
+} catch LyricsTimingAdjuster.Failure.unsupportedTimestamp {}
+
 print("Lyrics timing adjustment checks passed")
 SWIFT
 
-swiftc "$ROOT_DIR/Core/Lyrics/LyricsTimingAdjuster.swift" "$TMP_DIR/main.swift" -o "$TMP_DIR/check"
+swiftc "$ROOT_DIR/Models/Core/Lyrics.swift" "$ROOT_DIR/Core/Lyrics/TTMLLyricsParser.swift" \
+    "$ROOT_DIR/Core/Lyrics/LyricsTimingAdjuster.swift" "$TMP_DIR/main.swift" -o "$TMP_DIR/check"
 "$TMP_DIR/check" "$TMP_DIR"

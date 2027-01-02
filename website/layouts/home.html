@@ -51,12 +51,12 @@
     <details><summary>需要联网或注册账户吗？</summary><p>无需注册账户，本地音乐的扫描、浏览、播放和已有歌词的读取均可离线使用。搜索在线标签、歌词或封面需要联网。缺失歌词和封面的自动下载默认开启，可在「设置 → 通用」中分别关闭。</p></details>
     <details><summary>如何导入我的音乐？</summary><p>打开 Rabbit，点击「添加音乐文件夹」，选择已有的音乐目录，等待扫描完成即可。应用通过 macOS 沙盒访问你选择的目录，日常播放不改变音频文件和文件夹结构。</p></details>
     <details><summary>可以使用已有的歌词文件吗？</summary><p>可以。将歌词与音频放在同一目录，保持相同文件名，例如 Song.flac 与 Song.ttml。旁车文件按 TTML → KSC → LRC → SRT 的优先级读取，没有有效旁车歌词时再读取内嵌歌词。</p></details>
-    <details><summary>支持哪些 Mac？首次安装需要注意什么？</summary><p>需要 macOS 15 或更高版本，支持 Apple Silicon 和 Intel Mac。从 GitHub Releases 下载安装包，将应用拖入「应用程序」。当前自动发布的安装包未签名、未公证，首次打开可能出现 macOS 安全提示，请阅读对应版本的发布说明。</p></details>
+    <details><summary>支持哪些 Mac？首次安装需要注意什么？</summary><p>需要 macOS 15 或更高版本，支持 Apple Silicon 和 Intel Mac。从 GitHub Releases 下载安装包，将应用拖入「应用程序」。当前自动发布的应用和安装包使用 Apple Development 证书签名，未经 Apple 公证，首次打开可能出现 macOS 安全提示，请阅读对应版本的发布说明。</p></details>
     <details><summary>遇到问题，在哪里反馈？</summary><p>请前往 <a href="{{ site.Params.repository }}/issues">GitHub Issues</a>，附上 macOS 版本、应用版本和复现步骤。关于安装、格式与使用方式，也可以查看 <a href="{{ site.Params.repository }}#readme">项目文档</a>。</p></details>
   </div>
 </section>
 
 <section id="download" class="download-section">
-  <div class="container download-inner">{{ $mark := resources.Get "brand/RabbitMark.svg" }}<img class="download-mark" src="{{ $mark.RelPermalink }}" alt="" width="88" height="88"><p class="eyebrow">你的下一次聆听，从这里开始</p><h2>给收藏已久的音乐，<br>一个常常打开的理由。</h2><a class="button" href="{{ site.Params.download }}"><span aria-hidden="true">↓</span> 下载 Rabbit <span aria-hidden="true">↗</span></a><p class="requirements">{{ site.Params.requirements }}</p><p class="download-note">前往 GitHub Releases 获取安装包与版本说明。<br>当前安装包未签名、未公证。</p></div>
+  <div class="container download-inner">{{ $mark := resources.Get "brand/RabbitMark.svg" }}<img class="download-mark" src="{{ $mark.RelPermalink }}" alt="" width="88" height="88"><p class="eyebrow">你的下一次聆听，从这里开始</p><h2>给收藏已久的音乐，<br>一个常常打开的理由。</h2><a class="button" href="{{ site.Params.download }}"><span aria-hidden="true">↓</span> 下载 Rabbit <span aria-hidden="true">↗</span></a><p class="requirements">{{ site.Params.requirements }}</p><p class="download-note">前往 GitHub Releases 获取安装包与版本说明。<br>当前安装包使用 Apple Development 证书签名，未经 Apple 公证。</p></div>
 </section>
 {{ end }}

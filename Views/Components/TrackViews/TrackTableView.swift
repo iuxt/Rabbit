@@ -1,5 +1,17 @@
 import SwiftUI
 
+extension FocusedValues {
+    @Entry var playlistSelection: PlaylistSelection?
+}
+
+/// Keep the table order and collect the selected rows only when the menu runs.
+struct PlaylistSelection: Equatable {
+    let tracks: [Track]
+    let ids: Set<Track.ID>
+
+    var selectedTracks: [Track] { tracks.filter { ids.contains($0.id) } }
+}
+
 /// Controls how a row's play action affects the playback queue.
 enum QueuePlayBehavior {
     /// Replace the whole queue with the current list and play (default).
@@ -25,6 +37,7 @@ struct TrackTableView: View {
     
     @EnvironmentObject var playbackManager: PlaybackManager
     @EnvironmentObject var playlistManager: PlaylistManager
+    @Environment(\.isEnabled) private var isEnabled
     
     @State private var selection: Set<Track.ID> = []
     @State private var sortedTracks: [Track] = []
@@ -149,14 +162,12 @@ struct TrackTableView: View {
             .onReceive(NotificationCenter.default.publisher(for: .trackTableRowSizeChanged)) { notification in
                 handleRowSizeChangedNotification(notification)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .createPlaylistFromSelection)) { _ in
-                if !selection.isEmpty {
-                    let selectedTracks = sortedTracks.filter { selection.contains($0.id) }
-                    if !selectedTracks.isEmpty {
-                        playlistManager.showCreatePlaylistModal(with: selectedTracks)
-                    }
-                }
-            }
+            .focusedSceneValue(\.playlistSelection, playlistSelection)
+    }
+
+    private var playlistSelection: PlaylistSelection? {
+        guard isEnabled, !selection.isEmpty else { return nil }
+        return PlaylistSelection(tracks: sortedTracks, ids: selection)
     }
     
     private var tableView: some View {
@@ -333,7 +344,7 @@ struct TrackTableView: View {
     private func handleSortChangedNotification(_ notification: Notification) {
         guard (notification.userInfo?["sortContext"] as? TrackSortContext).map({ $0 == sortContext }) ?? true,
               (notification.userInfo?["sortPlaylistID"] as? String).map({ $0 == (playlistID?.uuidString ?? "") }) ?? true else { return }
-        // Handle custom sort flag from dropdown
+        let wasCustomSort = isCustomSort
         if let customSort = notification.userInfo?["isCustomSort"] as? Bool {
             isCustomSort = customSort
             if customSort {
@@ -344,6 +355,11 @@ struct TrackTableView: View {
 
         if let newSortOrder = notification.userInfo?["sortOrder"] as? [KeyPathComparator<Track>] {
             let order = sortContext.normalized(newSortOrder)
+            // Custom order leaves the previous comparator intact, so onChange
+            // won't run when the user returns to that same field and direction.
+            if wasCustomSort && !isCustomSort && order == sortOrder {
+                performBackgroundSort(with: order)
+            }
             sortOrder = order
 
             if let userDefaultsKey = notification.userInfo?["userDefaultsKey"] as? String {

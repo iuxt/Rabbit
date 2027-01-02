@@ -30,7 +30,7 @@ struct SFBMetadataReader: MetadataReader {
         await Self.extractAudioProperties(from: audioFile.properties, into: &metadata)
 
         // Extract metadata
-        Self.extractMetadata(from: audioFile.metadata, into: &metadata)
+        Self.extractMetadata(from: audioFile.rabbitMetadata, into: &metadata)
         metadata.readSucceeded = true
 
         // Artwork is intentionally not extracted here. It is resolved on demand

@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct RabbitApp: App {
-    @StateObject private var startup = LibraryStartup()
+    @StateObject private var startup = LibraryStartup.shared
     private var appCoordinator: AppCoordinator? { startup.coordinator }
     @StateObject private var localizationSettings: LocalizationSettings
     @NSApplicationDelegateAdaptor(AppDelegate.self)
@@ -35,6 +35,8 @@ struct RabbitApp: App {
     private var openWindow
     @FocusedValue(\.dismissSettings)
     private var dismissSettings
+    @FocusedValue(\.playlistSelection)
+    private var playlistSelection
 
     var body: some Scene {
         WindowGroup {
@@ -286,10 +288,8 @@ extension RabbitApp {
 
     private func newPlaylistFromSelectionMenuItem() -> some View {
         Button {
-            NotificationCenter.default.post(
-                name: .createPlaylistFromSelection,
-                object: nil
-            )
+            guard let tracks = playlistSelection?.selectedTracks, !tracks.isEmpty else { return }
+            appCoordinator?.playlistManager.showCreatePlaylistModal(with: tracks)
         } label: {
             if #available(macOS 26.0, *) {
                 localizedMenuLabel("Playlist from Selection", systemImage: Icons.musicNoteList)
@@ -298,6 +298,7 @@ extension RabbitApp {
             }
         }
         .keyboardShortcut(shortcuts[.playlistFromSelection])
+        .disabled(playlistSelection == nil)
     }
 
     // MARK: - Library Menu Items

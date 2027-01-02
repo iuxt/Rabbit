@@ -34,11 +34,16 @@ enum TrackTrashSidecars {
 
         let pendingPath = pendingMove?.standardizedFileURL.path
         var remainingStems = Set<String>()
+        var containsCueSheet = false
         var lyrics: [URL] = []
         var artwork: [URL] = []
         for url in contents {
             let ext = url.pathExtension.lowercased()
-            if supportedAudioExtensions.contains(ext), isRegularFile(url) {
+            if ext == "cue" {
+                // The sheet can use this directory's cover even when its audio
+                // lives in a subdirectory. It does not own same-stem lyrics.
+                containsCueSheet = true
+            } else if supportedAudioExtensions.contains(ext), isRegularFile(url) {
                 if let pendingPath, url.standardizedFileURL.path == pendingPath { continue }
                 remainingStems.insert(foldedStem(url))
             } else if lyricExtensions.contains(ext), isRegularFile(url) {
@@ -69,7 +74,7 @@ enum TrackTrashSidecars {
                 result.append((audio, lyric))
             }
         }
-        if remainingStems.isEmpty {
+        if remainingStems.isEmpty && !containsCueSheet {
             result += artwork.map { (owner, $0) }
         }
         return result

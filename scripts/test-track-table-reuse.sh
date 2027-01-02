@@ -119,7 +119,6 @@ extension Notification.Name {
     static let downloadedArtworkDidChange = Notification.Name("downloadedArtworkDidChange")
     static let playEntityTracks = Notification.Name("playEntityTracks")
     static let playPlaylistTracks = Notification.Name("playPlaylistTracks")
-    static let createPlaylistFromSelection = Notification.Name("createPlaylistFromSelection")
 }
 
 import SwiftUI
@@ -136,6 +135,11 @@ source = Path('Models/Core/Track.swift').read_text()
 method = source[source.index('    static func =='):source.index('    // MARK: - Hashable')]
 with open(sys.argv[1], 'a') as output:
     output.write('\nextension Track {\n' + method + '\n}\n')
+    playlist = Path('Models/Core/Playlist.swift').read_text()
+    output.write(playlist[playlist.index('final class PlaylistCollage:'):playlist.index('struct Playlist: Identifiable')])
+    output.write('struct ArtworkPlaylist { let id = UUID(); let tracks: [Track]\n')
+    output.write(playlist[playlist.index('    func loadArtworkCollage()'):playlist.index('    /// A reorder alone')])
+    output.write(playlist[playlist.index('    private func collageCandidateTracks()'):playlist.index('// Extension for creating default smart playlists')])
 PYTHON
 cat > "$test_dir/UI.swift" <<'SWIFT'
 import AppKit
@@ -172,6 +176,32 @@ struct ColumnPreferencesTest: View {
         }
         .environmentObject(PlaybackManager())
         .environmentObject(PlaylistManager())
+    }
+}
+
+@MainActor final class PlaylistProbe: ObservableObject {
+    @Published var hidden = false
+    var selection: [Int] = []
+}
+
+struct PlaylistTableTest: View {
+    let tracks: [Track]
+    let playlistID: UUID
+    @ObservedObject var probe: PlaylistProbe
+    @State var sort = [TrackSortField.title.getComparator(ascending: true)]
+    @State var rowSize: TableRowSize = .compact
+    @FocusedValue(\.playlistSelection) var selection
+
+    var body: some View {
+        TrackTableView(
+            tracks: tracks, playlistID: playlistID, entityID: nil, queueSource: .playlist,
+            onPlayTrack: { _ in }, contextMenuItems: { _, _ in [] },
+            sortOrder: $sort, tableRowSize: $rowSize, sortContext: .playlist
+        )
+        .disabled(probe.hidden)
+        .opacity(probe.hidden ? 0 : 1)
+        .allowsHitTesting(!probe.hidden)
+        .onChange(of: selection) { probe.selection = selection?.selectedTracks.map(\.id) ?? [] }
     }
 }
 
@@ -401,6 +431,45 @@ struct ColumnPreferencesTest: View {
             let invalid = NativeTrackTable.columnCustomization(from: Data("invalid".utf8))
             precondition(NativeTrackTable.columns.allSatisfy { $0.isVisible(in: invalid) == $0.visible })
             print("Column preferences: stable widths, horizontal scrolling, header persistence, reopening, defaults and last-column protection passed")
+            let probe = PlaylistProbe(), playlistID = UUID()
+            PlaylistSortManager.shared.setSortField(.title, for: playlistID)
+            window.contentView = NSHostingView(rootView: PlaylistTableTest(
+                tracks: [tracks[1], tracks[0]], playlistID: playlistID, probe: probe
+            ).environmentObject(PlaybackManager()).environmentObject(PlaylistManager()).defaultAppStorage(defaults))
+            try? await Task.sleep(for: .milliseconds(300))
+            let playlistTable = findTable(window.contentView!)!
+            let playlistCoordinator = playlistTable.delegate as! NativeTrackTable.Coordinator
+            precondition(playlistCoordinator.parent.tracks.map(\.id) == [0, 1])
+            for field in [TrackSortField.custom, .title] {
+                PlaylistSortManager.shared.setSortField(field, for: playlistID)
+                NotificationCenter.default.post(name: .trackTableSortChanged, object: nil, userInfo: [
+                    "sortContext": TrackSortContext.playlist, "sortPlaylistID": playlistID.uuidString,
+                    "sortOrder": [field.getComparator(ascending: true)], "isCustomSort": field == .custom
+                ])
+                try? await Task.sleep(for: .milliseconds(200))
+                precondition(playlistCoordinator.parent.tracks.map(\.id) == (field == .title ? [0, 1] : [1, 0]),
+                             "Restoring the same comparator after Custom must re-sort")
+            }
+            window.makeFirstResponder(playlistTable)
+            playlistTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+            try? await Task.sleep(for: .milliseconds(250))
+            precondition(probe.selection == [1], "The active table should supply the selected track")
+            probe.hidden = true
+            try? await Task.sleep(for: .milliseconds(250))
+            precondition(probe.selection.isEmpty, "A retained hidden table must withdraw its menu selection")
+            print("Playlist sort restoration and hidden table selection passed")
+            let list = ArtworkPlaylist(tracks: [tracks[0]])
+            let original = await list.loadArtworkCollage()!
+            let replacement = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            replacement.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            replacement.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            try! ImageUtils.encodeJPEG(replacement.makeImage()!)!.write(to: tracks[0].url.appendingPathExtension("jpg"))
+            ArtworkResolver.shared.invalidateMemoryCache()
+            let refreshed = await list.loadArtworkCollage()!
+            precondition(original.data != refreshed.data && original.id != refreshed.id,
+                         "Changing artwork without changing track IDs must refresh the collage and its gradient")
+            print("Playlist cover replacement passed")
             NSApp.terminate(nil)
         }
     }

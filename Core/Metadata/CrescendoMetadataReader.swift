@@ -64,6 +64,11 @@ struct CrescendoMetadataReader: MetadataReader {
         metadata.totalTracks = source.trackTotal
         metadata.discNumber = source.discNumber
         metadata.totalDiscs = source.discTotal
+        // MP4 stores a missing number as zero when only the total is present.
+        if ["m4a", "mp4", "m4b"].contains(metadata.url.pathExtension.lowercased()) {
+            if metadata.trackNumber == 0 { metadata.trackNumber = nil }
+            if metadata.discNumber == 0 { metadata.discNumber = nil }
+        }
         metadata.bpm = source.bpm
         metadata.rating = MetadataMapping.normalizedRating(fromRaw: source.rating)
         metadata.compilation = source.isCompilation ?? false

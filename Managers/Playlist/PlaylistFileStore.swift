@@ -30,6 +30,7 @@ final class PlaylistFileStore {
             for fileURL in M3UPlaylistCodec.playlistFiles(in: folder.url, fileManager: fileManager) {
                 do {
                     try Task.checkCancellation()
+                    let identity = try fileIdentity(at: fileURL)
                     let content = try M3UPlaylistCodec.readText(from: fileURL)
                     let entries = M3UPlaylistCodec.parseTrackEntries(from: content)
                     let matched = await match(
@@ -45,7 +46,8 @@ final class PlaylistFileStore {
                         name: displayName,
                         tracks: matched.tracks,
                         fileBacking: PlaylistFileBacking(musicFolderURL: folder.url, fileURL: fileURL,
-                                                         entries: matched.entries, sourceContent: content)
+                                                         entries: matched.entries, sourceContent: content,
+                                                         fileIdentity: identity)
                     )
                     playlist.trackCount = matched.tracks.count
                     playlist.dateModified = modificationDate(for: fileURL) ?? Date()
@@ -125,7 +127,8 @@ final class PlaylistFileStore {
             updated.name = target.deletingPathExtension().lastPathComponent
             updated.dateModified = Date()
             updated.fileBacking = PlaylistFileBacking(musicFolderURL: backing.musicFolderURL, fileURL: target,
-                                                      entries: backing.entries, sourceContent: content)
+                                                      entries: backing.entries, sourceContent: content,
+                                                      fileIdentity: try fileIdentity(at: target))
             return updated
         }
     }
@@ -134,18 +137,20 @@ final class PlaylistFileStore {
         guard let backing = playlist.fileBacking else { throw PlaylistFileStoreError.missingBackingFile }
 
         try withSecurityScope(for: backing.musicFolderURL) {
-            try moveItemToTrash(backing.fileURL)
+            _ = try checkedContent(for: backing)
+            try moveItemToTrash(backing)
         }
     }
 
-    private func moveItemToTrash(_ url: URL) throws {
+    private func moveItemToTrash(_ backing: PlaylistFileBacking) throws {
+        let url = backing.fileURL
         var resultingURL: NSURL?
 
         do {
             try fileManager.trashItem(at: url, resultingItemURL: &resultingURL)
         } catch {
             Logger.warning("System Trash failed for playlist \(url.path), falling back to user Trash: \(error)")
-            try moveItemToLocalTrashFallback(url)
+            try moveItemToLocalTrashFallback(backing)
             return
         }
 
@@ -153,11 +158,12 @@ final class PlaylistFileStore {
             Logger.info("Moved playlist to Trash: \(url.path) -> \(resultingURL.path ?? "")")
         } else {
             Logger.warning("System Trash returned no destination for playlist \(url.path), falling back to user Trash")
-            try moveItemToLocalTrashFallback(url)
+            try moveItemToLocalTrashFallback(backing)
         }
     }
 
-    private func moveItemToLocalTrashFallback(_ url: URL) throws {
+    private func moveItemToLocalTrashFallback(_ backing: PlaylistFileBacking) throws {
+        let url = backing.fileURL
         let trashDirectory = try fileManager.url(
             for: .trashDirectory,
             in: .userDomainMask,
@@ -168,6 +174,7 @@ final class PlaylistFileStore {
         try fileManager.createDirectory(at: appTrashDirectory, withIntermediateDirectories: true)
 
         let destination = TrackTrashFallback.fallbackURL(for: url, trashDirectory: trashDirectory, fileManager: fileManager)
+        _ = try checkedContent(for: backing)
         try fileManager.moveItem(at: url, to: destination)
         Logger.info("Moved playlist to local Trash fallback: \(url.path) -> \(destination.path)")
     }
@@ -183,9 +190,10 @@ final class PlaylistFileStore {
         let (entries, content) = M3UPlaylistCodec.renderEdit(
             source: backing.sourceContent, original: backing.entries, ordered: ordered, id: playlist.id
         )
-        try withSecurityScope(for: backing.musicFolderURL) {
+        let identity = try withSecurityScope(for: backing.musicFolderURL) {
             if backing.sourceContent != nil { _ = try checkedContent(for: backing) }
             try content.write(to: backing.fileURL, atomically: true, encoding: .utf8)
+            return try fileIdentity(at: backing.fileURL)
         }
 
         var updated = playlist
@@ -194,12 +202,30 @@ final class PlaylistFileStore {
         updated.dateModified = Date()
         updated.fileBacking?.entries = entries
         updated.fileBacking?.sourceContent = content
+        updated.fileBacking?.fileIdentity = identity
         return updated
     }
 
+    private func fileIdentity(at url: URL) throws -> PlaylistFileBacking.FileIdentity {
+        // Read fresh attributes without following a replacement symbolic link.
+        let attributes = try fileManager.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber else {
+            throw PlaylistFileStoreError.fileChanged
+        }
+        return .init(device: device.uint64Value, inode: inode.uint64Value,
+                     creationDate: attributes[.creationDate] as? Date)
+    }
+
     private func checkedContent(for backing: PlaylistFileBacking) throws -> String {
+        guard let expected = backing.sourceContent, let identity = backing.fileIdentity,
+              try fileIdentity(at: backing.fileURL) == identity else {
+            throw PlaylistFileStoreError.fileChanged
+        }
         let content = try M3UPlaylistCodec.readText(from: backing.fileURL)
-        if let expected = backing.sourceContent, content != expected {
+        guard content.utf8.elementsEqual(expected.utf8),
+              try fileIdentity(at: backing.fileURL) == identity else {
             throw PlaylistFileStoreError.fileChanged
         }
         return content

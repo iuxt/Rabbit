@@ -184,22 +184,26 @@ enum SmartPlaylistDate {
 /// Conversions between the H:MM:SS text shown in the duration editor and the raw
 /// seconds the backend compares against `tracks.duration`.
 enum SmartPlaylistDuration {
+    // SQLite compares Double seconds, including the exclusive upper bound (seconds + 1).
+    private static let maxSeconds = (1 << 53) - 1
+
     /// Parse "H:MM:SS", "M:SS", or "SS" into total seconds. Returns nil for malformed input.
-    static func seconds(from text: String) -> Double? {
-        let parts = text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+    static func seconds(from text: String) -> Int? {
+        let parts = text.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
         guard (1...3).contains(parts.count) else { return nil }
 
         var total = 0
         for part in parts {
-            guard let value = Int(part), value >= 0 else { return nil }
+            guard let value = Int(part), (0...maxSeconds).contains(value),
+                  total <= (maxSeconds - value) / 60 else { return nil }
             total = total * 60 + value
         }
-        return Double(total)
+        return total
     }
 
     /// Format total seconds as "H:MM:SS".
     static func text(fromSeconds seconds: Double) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        guard let total = Int(exactly: seconds.rounded(.towardZero)), (0...maxSeconds).contains(total) else { return "" }
+        return "\(total / 3600)" + String(format: ":%02d:%02d", (total / 60) % 60, total % 60)
     }
 }

@@ -12,6 +12,9 @@ struct OnlineTagCandidate: Sendable {
     let provider: OnlineTagProvider
     let songID: String
 }
+enum AudioFormat {
+    static func isSupported(_ ext: String) -> Bool { ["flac", "mp3"].contains(ext.lowercased()) }
+}
 enum AlbumArtFormat {
     static let supportedExtensions = ["jpg", "jpeg", "png"]
     static let knownFilenames = ["cover", "folder", "album", "front", "artwork"]
@@ -97,6 +100,20 @@ func expect(_ condition: Bool, _ message: String) { if !condition { fatalError(m
                                                        albumTitle: "Unrelated") == nil, "Another album must not inherit this cover")
             try FileManager.default.removeItem(at: isolated)
         }
+        // Record.flac belongs to Other, but Song.flac uses Record.jpg for its album.
+        try image.write(to: albumURL)
+        let newCover = Data("new individual".utf8)
+        let saved = try await store.saveManual(newCover, for: titleSong, album: "Other", overwrite: true)
+        expect(saved == individual, "Sibling album cover must not be a per-song destination")
+        expect(try Data(contentsOf: albumURL) == image, "Shared album cover changed")
+        expect(try Data(contentsOf: individual) == newCover, "Individual cover not saved")
+        expect(ExternalArtworkResolver.artworkURL(forAudioURL: titleSong, candidates: [albumURL, saved],
+                                                   albumTitle: "Other") == saved, "Wrong individual cover")
+        expect(ExternalArtworkResolver.artworkURL(forAudioURL: audio, candidates: [albumURL, saved],
+                                                   albumTitle: "Record") == albumURL, "Wrong sibling cover")
+        try FileManager.default.removeItem(at: albumURL)
+        try FileManager.default.removeItem(at: individual)
+        try FileManager.default.removeItem(at: titleSong)
         let namesake = root.appendingPathComponent("Song .mp3")
         try Data("other".utf8).write(to: namesake)
         let specific = try await store.save(image, for: audio, album: "", matchedAlbum: "")

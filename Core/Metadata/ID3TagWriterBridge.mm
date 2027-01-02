@@ -1,25 +1,30 @@
 #include "ID3TagWriterBridge.h"
 
 #include <taglib/apefile.h>
+#include <taglib/apetag.h>
 #include <taglib/aifffile.h>
 #include <taglib/attachedpictureframe.h>
 #include <taglib/commentsframe.h>
 #include <taglib/dsdifffile.h>
 #include <taglib/dsffile.h>
+#include <taglib/fileref.h>
 #include <taglib/flacfile.h>
 #include <taglib/flacpicture.h>
 #include <taglib/xiphcomment.h>
 #include <taglib/id3v2header.h>
 #include <taglib/id3v2tag.h>
+#include <taglib/id3v1tag.h>
 #include <taglib/mpegfile.h>
 #include <taglib/mpegproperties.h>
 #include <taglib/mp4file.h>
+#include <taglib/mp4tag.h>
 #include <taglib/mpcfile.h>
 #include <taglib/oggflacfile.h>
 #include <taglib/opusfile.h>
 #include <taglib/speexfile.h>
 #include <taglib/textidentificationframe.h>
 #include <taglib/tfilestream.h>
+#include <taglib/tpropertymap.h>
 #include <taglib/trueaudiofile.h>
 #include <taglib/unsynchronizedlyricsframe.h>
 #include <taglib/vorbisfile.h>
@@ -27,7 +32,9 @@
 #include <taglib/wavpackfile.h>
 
 #include <array>
+#include <charconv>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <optional>
@@ -187,7 +194,7 @@ PTID3ContainerKind probeContainer(const char *path)
 
     try {
         if(containerIsSupported<TagLib::MP4::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindMP4;
         }
     } catch(const std::exception &) {
     }
@@ -217,19 +224,19 @@ PTID3ContainerKind probeContainer(const char *path)
     }
     try {
         if(containerIsSupported<TagLib::APE::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindAPE;
         }
     } catch(const std::exception &) {
     }
     try {
         if(containerIsSupported<TagLib::MPC::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindMPC;
         }
     } catch(const std::exception &) {
     }
     try {
         if(containerIsSupported<TagLib::WavPack::File>(path)) {
-            return PTID3ContainerKindNativeMetadata;
+            return PTID3ContainerKindWavPack;
         }
     } catch(const std::exception &) {
     }
@@ -560,6 +567,25 @@ TagLib::ID3v2::Version versionForTag(const Tag *tag)
     return TagLib::ID3v2::v4;
 }
 
+// SFBAudioEngine uses the same field names for Xiph comments and APEv2.
+constexpr const char *textKeys[] = {
+    "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "COMPOSER", "GENRE",
+    "DATE", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL",
+    "BPM", "COMPILATION", "DESCRIPTION", "LYRICS"
+};
+static_assert(std::size(textKeys) == PTID3MetadataFieldEmbeddedArtwork);
+
+std::optional<size_t> numberSeparator(const std::string &raw)
+{
+    const auto slash = raw.find('/');
+    if(slash == std::string::npos || slash == 0 || slash + 1 == raw.size() ||
+       raw.find_first_not_of("0123456789") != slash ||
+       raw.find_first_not_of("0123456789", slash + 1) != std::string::npos) {
+        return std::nullopt;
+    }
+    return slash;
+}
+
 // Keep the original Xiph field lists intact, including duplicate values and
 // noncanonical numbers such as 02/10. Only touch explicitly edited fields.
 void preserveXiphNumberPair(
@@ -581,33 +607,25 @@ void preserveXiphNumberPair(
     // Xiph uses separate fields, but some taggers encode e.g. 02/10. Only
     // split a numeric pair when one of its components is explicitly edited.
     const auto raw = existing->second.front().to8Bit(true);
-    const auto slash = raw.find('/');
-    if(slash == std::string::npos || slash == 0 || slash + 1 == raw.size() ||
-       raw.find_first_not_of("0123456789") != slash ||
-       raw.find_first_not_of("0123456789", slash + 1) != std::string::npos) {
+    const auto slash = numberSeparator(raw);
+    if(!slash) {
         return;
     }
     if(number == nullptr) {
         auto numbers = existing->second;
-        numbers.front() = String(raw.substr(0, slash), String::UTF8);
+        numbers.front() = String(raw.substr(0, *slash), String::UTF8);
         tag->removeFields(numberKey);
         for(const auto &value : numbers) {
             tag->addField(numberKey, value, false);
         }
     } else if(total == nullptr && fields.find(totalKey) == fields.end()) {
-        tag->addField(totalKey, String(raw.substr(slash + 1), String::UTF8));
+        tag->addField(totalKey, String(raw.substr(*slash + 1), String::UTF8));
     }
 }
 
 template<typename File>
 bool writeXiph(const char *path, const PTID3MetadataOperation *operations, size_t count)
 {
-    static constexpr const char *keys[] = {
-        "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "COMPOSER", "GENRE",
-        "DATE", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL",
-        "BPM", "COMPILATION", "DESCRIPTION", "LYRICS"
-    };
-    static_assert(std::size(keys) == PTID3MetadataFieldEmbeddedArtwork);
     File file(path);
     if(!file.isValid() || file.readOnly()) {
         return false;
@@ -655,7 +673,7 @@ bool writeXiph(const char *path, const PTID3MetadataOperation *operations, size_
                 }
             }
         } else {
-            const auto key = keys[op.field];
+            const auto key = textKeys[op.field];
             tag->removeFields(key);
             if(op.action == PTID3PatchActionSet) {
                 tag->addField(key, String(op.value, String::UTF8));
@@ -667,6 +685,132 @@ bool writeXiph(const char *path, const PTID3MetadataOperation *operations, size_
         // silently remove all pictures to make this block fit.
         if(tag->render(false).size() > maxFLACBlockSize) {
             throw std::length_error("The FLAC comment exceeds the 24-bit metadata block limit.");
+        }
+    }
+    return file.save();
+}
+
+void preserveAPENumberPair(TagLib::APE::Tag *tag, PTID3MetadataField numberField,
+                           PTID3MetadataField totalField,
+                           const PTID3MetadataOperation *operations, size_t count)
+{
+    const auto *number = findOperation(numberField, operations, count);
+    const auto *total = findOperation(totalField, operations, count);
+    // A combined value such as "02/10" needs splitting only for a one-sided edit.
+    if((number == nullptr) == (total == nullptr)) { return; }
+    const auto &fields = tag->itemListMap();
+    const auto existing = fields.find(textKeys[numberField]);
+    if(existing == fields.end()) { return; }
+    auto values = existing->second.values();
+    if(values.isEmpty()) { return; }
+    const auto raw = values.front().to8Bit(true);
+    const auto slash = numberSeparator(raw);
+    if(!slash) { return; }
+    if(!number) {
+        values.front() = String(raw.substr(0, *slash), String::UTF8);
+        const auto key = existing->second.key();
+        tag->setItem(key, TagLib::APE::Item(key, values));
+    } else if(fields.find(textKeys[totalField]) == fields.end()) {
+        tag->addValue(textKeys[totalField], String(raw.substr(*slash + 1), String::UTF8));
+    }
+}
+
+// SFB reads ID3v1 before APEv2. Clearing a field must not reveal a stale
+// fallback value, but a write to a different field must leave it untouched.
+void removeID3v1Fallback(TagLib::ID3v1::Tag *tag, PTID3MetadataField field)
+{
+    if(!tag) { return; }
+    switch(field) {
+    case PTID3MetadataFieldTitle: tag->setTitle(String()); break;
+    case PTID3MetadataFieldArtist: tag->setArtist(String()); break;
+    case PTID3MetadataFieldAlbum: tag->setAlbum(String()); break;
+    case PTID3MetadataFieldComment: tag->setComment(String()); break;
+    case PTID3MetadataFieldGenre: tag->setGenre(String()); break;
+    case PTID3MetadataFieldTrackNumber: tag->setTrack(0); break;
+    case PTID3MetadataFieldReleaseDate: tag->setYear(0); break;
+    default: break;
+    }
+}
+
+template<typename File>
+bool writeAPE(const char *path, const PTID3MetadataOperation *operations, size_t count)
+{
+    File file(path);
+    if(!file.isValid() || file.readOnly()) { return false; }
+    auto *tag = file.APETag(true);
+    if(!tag) { return false; }
+    preserveAPENumberPair(tag, PTID3MetadataFieldTrackNumber, PTID3MetadataFieldTrackTotal, operations, count);
+    preserveAPENumberPair(tag, PTID3MetadataFieldDiscNumber, PTID3MetadataFieldDiscTotal, operations, count);
+    for(size_t i = 0; i < count; ++i) {
+        const auto &op = operations[i];
+        if(op.field == PTID3MetadataFieldEmbeddedArtwork) {
+            tag->removeItem("Cover Art (Front)");
+            tag->removeItem("Cover Art (Back)");
+            if(op.action == PTID3PatchActionSet) {
+                // APE artwork begins with a NUL-terminated description.
+                ByteVector data(1, '\0');
+                data.append(ByteVector(reinterpret_cast<const char *>(op.data),
+                                       static_cast<unsigned int>(op.dataSize)));
+                tag->setData("Cover Art (Front)", data);
+            }
+        } else if(op.action == PTID3PatchActionRemove) {
+            tag->removeItem(textKeys[op.field]);
+            removeID3v1Fallback(file.ID3v1Tag(), op.field);
+        } else {
+            tag->addValue(textKeys[op.field], String(op.value, String::UTF8));
+        }
+    }
+    return file.save();
+}
+
+int mp4Number(const PTID3MetadataOperation &op)
+{
+    if(op.action == PTID3PatchActionRemove) { return 0; }
+    // TagLib stores trkn, disk and tmpo in signed 16-bit components.
+    const auto number = std::stoi(op.value);
+    if(number <= 0 || number > std::numeric_limits<short>::max()) {
+        throw std::out_of_range("Number exceeds the MP4 tag range.");
+    }
+    return number;
+}
+
+bool writeMP4(const char *path, const PTID3MetadataOperation *operations, size_t count)
+{
+    static constexpr const char *keys[] = {
+        "\251nam", "\251ART", "\251alb", "aART", "\251wrt", "\251gen", "\251day",
+        "trkn", "trkn", "disk", "disk", "tmpo", "cpil", "\251cmt", "\251lyr", "covr"
+    };
+    static_assert(std::size(keys) == kFieldCount);
+    using namespace TagLib::MP4;
+    File file(path);
+    if(!file.isValid() || file.readOnly() || !file.tag()) { return false; }
+    auto *tag = file.tag();
+    for(size_t i = 0; i < count; ++i) {
+        const auto &op = operations[i];
+        const auto key = keys[op.field];
+        if(op.field >= PTID3MetadataFieldTrackNumber && op.field <= PTID3MetadataFieldDiscTotal) {
+            auto pair = tag->contains(key) ? tag->item(key).toIntPair() : Item::IntPair{};
+            if(op.field == PTID3MetadataFieldTrackNumber || op.field == PTID3MetadataFieldDiscNumber) {
+                pair.first = mp4Number(op);
+            } else {
+                pair.second = mp4Number(op);
+            }
+            if(pair.first || pair.second) { tag->setItem(key, Item(pair.first, pair.second)); }
+            else { tag->removeItem(key); }
+        } else if(op.action == PTID3PatchActionRemove) {
+            tag->removeItem(key);
+        } else if(op.field == PTID3MetadataFieldCompilation) {
+            tag->setItem(key, Item(true));
+        } else if(op.field == PTID3MetadataFieldBPM) {
+            tag->setItem(key, Item(mp4Number(op)));
+        } else if(op.field == PTID3MetadataFieldEmbeddedArtwork) {
+            const auto type = std::strcmp(op.value, "image/png") == 0 ? CoverArt::PNG : CoverArt::JPEG;
+            CoverArtList pictures;
+            pictures.append(CoverArt(type, ByteVector(reinterpret_cast<const char *>(op.data),
+                                                      static_cast<unsigned int>(op.dataSize))));
+            tag->setItem(key, Item(pictures));
+        } else {
+            tag->setItem(key, Item(TagLib::StringList(String(op.value, String::UTF8))));
         }
     }
     return file.save();
@@ -751,6 +895,52 @@ PTID3ContainerKind PTID3ProbeContainerAtPath(const char *path)
     return probeContainer(path);
 }
 
+PTAPETotals PTAPECombinedTotalsAtPath(const char *path)
+{
+    if(!path) { return {}; }
+    try {
+        TagLib::FileStream stream(path, true);
+        if(!stream.isOpen()) { return {}; }
+        TagLib::FileRef file(&stream, false);
+        if(file.isNull()) { return {}; }
+        const auto fields = file.properties();
+        auto total = [&](const char *key) {
+            const auto values = fields.value(key);
+            if(values.size() != 1) { return 0; }
+            const auto raw = values.front().to8Bit(true);
+            const auto slash = numberSeparator(raw);
+            if(!slash) { return 0; }
+            int result = 0;
+            std::from_chars(raw.data() + *slash + 1, raw.data() + raw.size(), result);
+            return result;
+        };
+        return {total("TRACKNUMBER"), total("DISCNUMBER")};
+    } catch(...) {
+        return {};
+    }
+}
+
+bool PTMP4CopyTextAtPath(const char *path, char **lyrics, char **grouping)
+{
+    if(!path || !lyrics || !grouping) { return false; }
+    *lyrics = nullptr;
+    *grouping = nullptr;
+    try {
+        TagLib::FileStream stream(path, true);
+        if(!stream.isOpen()) { return false; }
+        TagLib::MP4::File file(&stream, false);
+        if(!file.isValid() || !file.tag()) { return false; }
+        auto copy = [&](const char *key, char **output) {
+            if(!file.tag()->contains(key)) { return true; }
+            *output = strdup(file.tag()->item(key).toStringList().toString().toCString(true));
+            return *output != nullptr;
+        };
+        return copy("\251lyr", lyrics) && copy("\251grp", grouping);
+    } catch(...) {
+        return false;
+    }
+}
+
 bool PTID3WriteMetadataAtPath(
     const char *path,
     const PTID3MetadataOperation *operations,
@@ -810,12 +1000,23 @@ bool PTID3WriteMetadataAtPath(
         case PTID3ContainerKindSpeex:
             saved = writeXiph<TagLib::Ogg::Speex::File>(path, operations, operationCount);
             break;
-        case PTID3ContainerKindNativeMetadata:
+        case PTID3ContainerKindMP4:
+            saved = writeMP4(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindAPE:
+            saved = writeAPE<TagLib::APE::File>(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindMPC:
+            saved = writeAPE<TagLib::MPC::File>(path, operations, operationCount);
+            break;
+        case PTID3ContainerKindWavPack:
+            saved = writeAPE<TagLib::WavPack::File>(path, operations, operationCount);
+            break;
         case PTID3ContainerKindNone:
             setError(
                 errorBuffer,
                 errorBufferCapacity,
-                "The file is not a supported ID3 container."
+                "The file is not a supported metadata container."
             );
             return false;
         }
@@ -824,7 +1025,7 @@ bool PTID3WriteMetadataAtPath(
             setError(
                 errorBuffer,
                 errorBufferCapacity,
-                "TagLib could not save the ID3v2 tag."
+                "TagLib could not save the audio tags."
             );
         }
         return saved;

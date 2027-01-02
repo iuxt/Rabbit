@@ -106,6 +106,18 @@ try FileManager.default.removeItem(at: survivor)
 let all = TrackTrashSidecars.sidecars(in: batch, for: [a, survivor, b])
 precondition(all.count == 3 && Set(all.map { $0.url.lastPathComponent }) == ["A.lrc","B.ttml","cover.jpg"])
 
+// A CUE with audio in another directory still needs this folder's cover.
+let disc = batch.appendingPathComponent("disc", isDirectory: true)
+try FileManager.default.createDirectory(at: disc, withIntermediateDirectories: true)
+touch(disc.appendingPathComponent("source.flac"))
+try Data("FILE \"disc/source.flac\" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n".utf8)
+    .write(to: batch.appendingPathComponent("A.CUE"))
+touch(a)
+precondition(TrackTrashSidecars.sidecarURLs(forAudioURL: a).map(\.lastPathComponent) == ["A.lrc"])
+try FileManager.default.removeItem(at: a)
+let withCue = TrackTrashSidecars.sidecars(in: batch, for: [a, b])
+precondition(Set(withCue.map { $0.url.lastPathComponent }) == ["A.lrc", "B.ttml"])
+
 let fallbackOne = TrackTrashFallback.fallbackURL(for: lonely, trashDirectory: trashRoot)
 guard fallbackOne.path.hasSuffix("Trash/Rabbit/Lonely.flac") else {
     fputs("Unexpected fallback path: \(fallbackOne.path)\n", stderr)

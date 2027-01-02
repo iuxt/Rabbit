@@ -145,6 +145,20 @@ extension PlaylistManager {
     func removeTrashedTrackFromQueue(_ track: Track) {
         for index in currentQueue.indices.reversed()
         where isSameTrack(currentQueue[index], track) {
+            if index == currentQueueIndex { currentQueueIndex = -1 }
+            removeFromQueue(at: index)
+        }
+    }
+
+    /// A scan may have replaced a whole-file track with CUE segments. Only
+    /// discard the original snapshot, never a relocated row with the same ID.
+    func discardStaleTrack(_ track: Track) {
+        func stale(_ item: Track) -> Bool {
+            item.trackId == track.trackId && item.libraryPath == track.libraryPath
+        }
+        if let current = audioPlayer?.currentTrack, stale(current) { audioPlayer?.stop() }
+        for index in currentQueue.indices.reversed() where stale(currentQueue[index]) {
+            if index == currentQueueIndex { currentQueueIndex = -1 }
             removeFromQueue(at: index)
         }
     }

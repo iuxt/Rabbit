@@ -146,6 +146,41 @@ final class PlaylistManager: ObservableObject {
     }
     
     func refreshDuplicateVisibility() {
+        refreshSmartPlaylistMembership()
+    }
+
+    func refreshAfterTrackRemoval(_ ids: Set<Int64>) {
+        guard !ids.isEmpty else { return }
+        var updated = playlists
+        for index in updated.indices {
+            let removed = Set(updated[index].tracks.compactMap { row -> UUID? in
+                guard let id = row.trackId, ids.contains(id) else { return nil }
+                return row.id
+            })
+            guard !removed.isEmpty else { continue }
+            updated[index].tracks.removeAll { removed.contains($0.id) }
+            updated[index].trackCount = updated[index].tracks.count
+            if var backing = updated[index].fileBacking {
+                // Keep every M3U slot and its directives if an edit is requested
+                // before the read-only rescan finishes resolving the file.
+                for slot in backing.entries.indices {
+                    let entry = backing.entries[slot]
+                    if let rowID = entry.rowID, removed.contains(rowID) {
+                        backing.entries[slot] = .init(path: entry.path, rowID: nil)
+                    }
+                }
+                updated[index].fileBacking = backing
+            } else if updated[index].type == .smart {
+                loadedSmartPlaylistIDs.insert(updated[index].id)
+            }
+            if currentPlaylist?.id == updated[index].id { currentPlaylist = updated[index] }
+        }
+        playlists = updated
+        reloadFileBackedPlaylists()
+        refreshSmartPlaylistMembership()
+    }
+
+    private func refreshSmartPlaylistMembership() {
         updateSmartPlaylists()
         let frozen = playlists.filter { $0.type == .smart && $0.smartCriteria?.autoUpdate == false }
         guard !frozen.isEmpty, let database = libraryManager?.databaseManager else { return }
@@ -194,6 +229,9 @@ final class PlaylistManager: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let smart = self.playlists.filter { $0.type == .smart }
                 self.playlists = self.sortPlaylists(smart: smart, regular: result.playlists)
+                if let current = self.currentPlaylist, current.type == .regular {
+                    self.currentPlaylist = result.playlists.first { $0.id == current.id }
+                }
 
                 for (fileURL, missing) in result.missingEntries where !missing.isEmpty {
                     Logger.warning("Playlist \(fileURL.lastPathComponent) has \(missing.count) missing tracks")

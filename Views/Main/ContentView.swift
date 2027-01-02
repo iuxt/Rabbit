@@ -345,6 +345,7 @@ struct ContentView: View {
         ZStack {
             HomeView(selectedSidebarItem: $selectedHomeSidebarItem, isShowingEntities: .constant(false))
                 .opacity(selectedTab == .home ? 1 : 0)
+                .disabled(selectedTab != .home)
                 .allowsHitTesting(selectedTab == .home)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 

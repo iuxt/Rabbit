@@ -76,31 +76,36 @@ struct SmartPlaylistCriteria: Codable, Equatable {
 }
 
 struct PlaylistFileBacking: Hashable {
+    struct FileIdentity: Hashable {
+        let device: UInt64
+        let inode: UInt64
+        let creationDate: Date?
+    }
+
     let musicFolderURL: URL
     let fileURL: URL
     var entries: [M3UPlaylistCodec.Entry] = []
     var sourceContent: String? = nil
+    var fileIdentity: FileIdentity? = nil
 }
 
-// Cache manager for playlist artwork
-private class PlaylistArtworkCache {
-    static let shared = PlaylistArtworkCache()
-    // Keyed on the cover-feeding tracks' stable database IDs (order-independent), so the
-    // cache survives reloads (which mint new per-instance `Track.id`s) and reorders.
-    private var cache: [UUID: (artwork: Data, trackIDs: [Int64])] = [:]
+/// A rendered collage and the ordered images that produced it. Replacing
+/// the artwork for an existing track must also replace the gradient key.
+final class PlaylistCollage: Sendable {
+    let id = UUID()
+    let data: Data
+    fileprivate let images: [Data]
 
-    func getCachedArtwork(for playlistID: UUID, currentTrackIDs: [Int64]) -> Data? {
-        guard let cached = cache[playlistID] else { return nil }
-        return cached.trackIDs == currentTrackIDs ? cached.artwork : nil
+    fileprivate init(data: Data, images: [Data]) {
+        self.data = data
+        self.images = images
     }
 
-    func setCachedArtwork(_ artwork: Data, for playlistID: UUID, trackIDs: [Int64]) {
-        cache[playlistID] = (artwork, trackIDs)
-    }
-    
-    func clearCache(for playlistID: UUID) {
-        cache.removeValue(forKey: playlistID)
-    }
+    fileprivate static let cache: NSCache<NSUUID, PlaylistCollage> = {
+        let cache = NSCache<NSUUID, PlaylistCollage>()
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
 }
 
 private struct PlaylistCollageArtworkItem {
@@ -227,7 +232,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         if !tracks.contains(where: { $0.id == track.id }) {
             tracks.append(track)
             dateModified = Date()
-            PlaylistArtworkCache.shared.clearCache(for: id)
         }
     }
     
@@ -250,7 +254,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         }
         
         dateModified = Date()
-        PlaylistArtworkCache.shared.clearCache(for: id)
     }
     
     // Move a track within the playlist (only for regular playlists)
@@ -266,10 +269,6 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         let track = tracks.remove(at: sourceIndex)
         tracks.insert(track, at: destinationIndex)
         dateModified = Date()
-        // Only clear cache if moving affects the first 4 tracks
-        if sourceIndex < 4 || destinationIndex < 4 {
-            PlaylistArtworkCache.shared.clearCache(for: id)
-        }
     }
     
     // Calculate total duration of the playlist
@@ -281,32 +280,21 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         HelperUtils.formattedDuration(totalDuration)
     }
     
-    var artworkData: Data? {
-        let selectedIDs = collageCandidateTracks().compactMap { $0.trackId }
-        return PlaylistArtworkCache.shared.getCachedArtwork(for: id, currentTrackIDs: selectedIDs)
-    }
-
-    func warmArtworkCacheIfNeeded() async -> Data? {
-        let candidateIDs = collageCandidateTracks().compactMap { $0.trackId }
+    func loadArtworkCollage() async -> PlaylistCollage? {
         let selected = await collageArtworkItems()
-        if let cached = PlaylistArtworkCache.shared.getCachedArtwork(for: id, currentTrackIDs: candidateIDs) {
+        guard !Task.isCancelled, !selected.isEmpty else { return nil }
+        let images = selected.map(\.data)
+        if let cached = PlaylistCollage.cache.object(forKey: id as NSUUID), cached.images == images {
             return cached
         }
-        let playlistID = id
-        let collage = await Task.detached(priority: .utility) {
-            Self.renderCollageArtwork(from: selected)
-        }.value
-        if let collage {
-            PlaylistArtworkCache.shared.setCachedArtwork(collage, for: playlistID, trackIDs: candidateIDs)
-        }
+        guard let data = Self.renderCollageArtwork(from: selected), !Task.isCancelled else { return nil }
+        let collage = PlaylistCollage(data: data, images: images)
+        let cost = images.reduce(data.count) { $0 + $1.count }
+        PlaylistCollage.cache.setObject(collage, forKey: id as NSUUID, cost: cost)
         return collage
     }
 
-    /// Stable, order-independent signature of the playlist's track membership. Used as the
-    /// view's artwork task id so the collage work only re-fires when the *set* of tracks
-    /// changes, not when the playlist is merely reordered. Kept cheap (no sort/allocation)
-    /// since it's evaluated on every `body` pass; the cache check inside
-    /// `warmArtworkCacheIfNeeded` still skips the actual render when the cover is unchanged.
+    /// A reorder alone does not change the stable order of the collage candidates.
     var artworkSignature: String {
         var digest: Int64 = 0
         for track in tracks {
@@ -333,6 +321,7 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         var seenAlbumIds = Set<Int64>()
         var result: [PlaylistCollageArtworkItem] = []
         for track in candidates {
+            guard !Task.isCancelled else { return [] }
             guard let albumId = track.albumId, !seenAlbumIds.contains(albumId) else { continue }
             guard let item = await collageArtworkItem(for: track) else { continue }
             seenAlbumIds.insert(albumId)
@@ -341,6 +330,7 @@ struct Playlist: Identifiable, FetchableRecord, PersistableRecord {
         }
         if result.count < 4 {
             for track in candidates where !result.contains(where: { $0.trackId == track.trackId }) {
+                guard !Task.isCancelled else { return [] }
                 guard let item = await collageArtworkItem(for: track) else { continue }
                 result.append(item)
                 if result.count == 4 { break }

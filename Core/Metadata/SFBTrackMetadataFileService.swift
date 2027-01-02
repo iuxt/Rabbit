@@ -82,18 +82,27 @@ private func localizedMetadataFieldName(
     }
 }
 
-private func apply<Value: Equatable & Sendable>(
-    _ patch: MetadataPatchValue<Value>,
-    to keyPath: ReferenceWritableKeyPath<AudioMetadata, Value?>,
-    on metadata: AudioMetadata
-) {
-    switch patch {
-    case .unchanged:
-        break
-    case .set(let value):
-        metadata[keyPath: keyPath] = value
-    case .remove:
-        metadata[keyPath: keyPath] = nil
+extension AudioFile {
+    /// SFBAudioEngine 0.13 assigns the MP4 grouping atom to lyrics. Correct it
+    /// for both scanning and editing, including files that only have a grouping.
+    var rabbitMetadata: AudioMetadata {
+        let tags = metadata
+        if tags.lyrics != nil,
+           ["MP4", "AAC", "Apple Lossless"].contains(properties.formatName ?? ""),
+           let text = ID3TrackMetadataWriter.mp4Text(at: url) {
+            tags.lyrics = text.lyrics
+            tags.grouping = text.grouping
+        }
+        // SFB parses only the first number of a combined APEv2 value (02/10).
+        // Explicit TRACKTOTAL and DISCTOTAL fields take precedence.
+        if (tags.trackNumber != nil && tags.trackTotal == nil) ||
+            (tags.discNumber != nil && tags.discTotal == nil),
+           ["WavPack", "Musepack", "Monkey's Audio"].contains(properties.formatName ?? "") {
+            let totals = url.path.withCString { PTAPECombinedTotalsAtPath($0) }
+            if tags.trackTotal == nil, totals.tracks > 0 { tags.trackTotal = Int(totals.tracks) }
+            if tags.discTotal == nil, totals.discs > 0 { tags.discTotal = Int(totals.discs) }
+        }
+        return tags
     }
 }
 
@@ -148,21 +157,9 @@ actor SFBTrackMetadataFileService {
             }
         }
 
-        let id3Container = try validateWritable(target)
-
+        _ = try validateWritable(target)
         do {
-            switch id3Container {
-            case .mpeg, .wave, .aiff, .trueAudio, .flac, .ogg:
-                try ID3TrackMetadataWriter.write(patch, to: target.url)
-            case .nativeMetadata:
-                try writeNonID3Metadata(target: target, patch: patch)
-            case .none, .unsafeID3Carrier:
-                throw TrackMetadataFileError.unsupportedFormat(
-                    target.url.pathExtension.lowercased()
-                )
-            }
-        } catch let error as TrackMetadataFileError {
-            throw error
+            try ID3TrackMetadataWriter.write(patch, to: target.url)
         } catch {
             throw TrackMetadataFileError.writeFailed(
                 error.localizedDescription
@@ -210,7 +207,7 @@ actor SFBTrackMetadataFileService {
             throw TrackMetadataFileError.readFailed(error.localizedDescription)
         }
 
-        let metadata = audioFile.metadata
+        let metadata = audioFile.rabbitMetadata
         let tags = TrackEditableTags(
             title: metadata.title,
             artist: metadata.artist,
@@ -251,55 +248,6 @@ actor SFBTrackMetadataFileService {
         )
     }
 
-    private func writeNonID3Metadata(
-        target: TrackMetadataEditTarget,
-        patch: TrackMetadataPatch
-    ) throws {
-        let audioFile: AudioFile
-        do {
-            audioFile = try AudioFile(
-                readingPropertiesAndMetadataFrom: target.url
-            )
-        } catch {
-            throw TrackMetadataFileError.readFailed(error.localizedDescription)
-        }
-
-        let metadata = audioFile.metadata
-        apply(patch.title, to: \.title, on: metadata)
-        apply(patch.artist, to: \.artist, on: metadata)
-        apply(patch.album, to: \.albumTitle, on: metadata)
-        apply(patch.albumArtist, to: \.albumArtist, on: metadata)
-        apply(patch.composer, to: \.composer, on: metadata)
-        apply(patch.genre, to: \.genre, on: metadata)
-        apply(patch.releaseDate, to: \.releaseDate, on: metadata)
-        apply(patch.trackNumber, to: \.trackNumber, on: metadata)
-        apply(patch.trackTotal, to: \.trackTotal, on: metadata)
-        apply(patch.discNumber, to: \.discNumber, on: metadata)
-        apply(patch.discTotal, to: \.discTotal, on: metadata)
-        apply(patch.bpm, to: \.bpm, on: metadata)
-        apply(patch.compilation, to: \.isCompilation, on: metadata)
-        apply(patch.comment, to: \.comment, on: metadata)
-        if patch.removeEmbeddedLyrics {
-            metadata.lyrics = nil
-        }
-        if patch.removeEmbeddedArtwork {
-            metadata.removeAllAttachedPictures()
-        }
-        if let lyrics = patch.embeddedLyrics {
-            metadata.lyrics = lyrics
-        }
-        if let artwork = patch.embeddedArtwork {
-            metadata.removeAllAttachedPictures()
-            metadata.attachPicture(AttachedPicture(imageData: artwork, type: .frontCover))
-        }
-
-        do {
-            try audioFile.writeMetadata()
-        } catch {
-            throw TrackMetadataFileError.writeFailed(error.localizedDescription)
-        }
-    }
-
     private func writeRestriction(
         for target: TrackMetadataEditTarget
     ) -> String? {
@@ -332,7 +280,7 @@ actor SFBTrackMetadataFileService {
             throw TrackMetadataFileError.fileNotWritable(target.displayName)
         }
         let id3Container = ID3TrackMetadataWriter.probe(target.url)
-        if id3Container == .none || id3Container == .unsafeID3Carrier {
+        guard id3Container.supportsSelectiveWriting else {
             throw TrackMetadataFileError.unsupportedFormat(format)
         }
         if format == "mp3", id3Container != .mpeg {

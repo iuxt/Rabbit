@@ -112,121 +112,60 @@ final class SFBPlaybackBackend: NSObject, PlaybackBackend {
     ///   - url: The URL of the audio file
     ///   - startPaused: If true, loads the file but doesn't start playback
     func play(url: URL, entryId: AudioEntryId, startPaused: Bool = false) {
-        activeDecoder = nil
-        playGeneration &+= 1
-        let generation = playGeneration
-        currentURL = url
-        currentEntryId = entryId
-
-        state = .ready
-        let shouldPreBuffer = Self.shouldPreBuffer(url: url)
-
-        if shouldPreBuffer {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self = self else { return }
-
+        loadDecoder(url: url, entryId: entryId, startPaused: startPaused) {
+            let shouldPreBuffer = Self.shouldPreBuffer(url: url)
+            if shouldPreBuffer {
                 do {
                     let inputSource = try InputSource(for: url, flags: .loadFilesInMemory)
                     let decoder = try AudioDecoder(inputSource: inputSource)
-
-                    DispatchQueue.main.async {
-                        guard self.playGeneration == generation,
-                              self.currentEntryId == entryId,
-                              self.currentURL == url else {
-                            return
-                        }
-
-                        do {
-                            try self.startDecoder(decoder)
-                        } catch {
-                            self.handlePlaybackError(error, entryId: entryId)
-                            return
-                        }
-
-                        if startPaused {
-                            self.sfbPlayer.pause()
-                            self.state = .paused
-                        } else {
-                            self.state = .playing
-                        }
-                        Logger.info("Started playing (pre-buffered): \(url.lastPathComponent)")
-                    }
+                    try decoder.open()
+                    return decoder
                 } catch {
-                    DispatchQueue.main.async {
-                        guard self.playGeneration == generation,
-                              self.currentEntryId == entryId,
-                              self.currentURL == url else {
-                            return
-                        }
-
-                        Logger.warning("Pre-buffering failed, falling back to direct playback: \(error.localizedDescription)")
-
-                        do {
-                            try self.startDecoder(AudioDecoder(url: url))
-                            if startPaused {
-                                self.sfbPlayer.pause()
-                                self.state = .paused
-                            } else {
-                                self.state = .playing
-                            }
-                            Logger.info("Started playing (direct fallback): \(url.lastPathComponent)")
-                        } catch {
-                            self.handlePlaybackError(error, entryId: entryId)
-                        }
-                    }
+                    Logger.warning("Pre-buffering failed, falling back to direct playback: \(error.localizedDescription)")
                 }
             }
-        } else {
-            do {
-                try startDecoder(AudioDecoder(url: url))
-
-                if startPaused {
-                    sfbPlayer.pause()
-                    state = .paused
-                } else {
-                    state = .playing
-                }
-
-                Logger.info("Started playing: \(url.lastPathComponent)")
-            } catch {
-                handlePlaybackError(error, entryId: entryId)
-            }
+            let decoder = try AudioDecoder(url: url)
+            try decoder.open()
+            return decoder
         }
     }
 
     /// Decode only the requested CUE region. The decoder exposes a track-relative
     /// timeline and produces EOF at the exact frame boundary, including on seeks.
     func play(segment: CueTrackSegment, entryId: AudioEntryId, startPaused: Bool) {
+        loadDecoder(url: segment.sourceURL, entryId: entryId, startPaused: startPaused) {
+            try CueAudioDecoder.make(segment: segment)
+        }
+    }
+
+    private func loadDecoder(
+        url: URL, entryId: AudioEntryId, startPaused: Bool,
+        makeDecoder: @escaping () throws -> any PCMDecoding
+    ) {
         activeDecoder = nil
         playGeneration &+= 1
         let generation = playGeneration
-        currentURL = segment.sourceURL
-        currentEntryId = entryId
-        // Stop the previous decoder while opening a possibly slow source off-main.
+        // Retire the old audio even if opening its replacement later fails.
         sfbPlayer.stop()
+        currentURL = url
+        currentEntryId = entryId
         state = .ready
+
+        // Both volume probes and decoder opens can block on a disconnected mount.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                let region = try CueAudioDecoder.make(segment: segment)
-                DispatchQueue.main.async {
-                    guard let self, self.playGeneration == generation,
-                          self.currentEntryId == entryId else { return }
-                    do {
-                        try self.startDecoder(region)
-                        if startPaused {
-                            self.sfbPlayer.pause()
-                            self.state = .paused
-                        } else {
-                            self.state = .playing
-                        }
-                    } catch {
-                        self.handlePlaybackError(error, entryId: entryId)
-                    }
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    guard let self, self.playGeneration == generation,
-                          self.currentEntryId == entryId else { return }
+            let result = Result(catching: makeDecoder)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.playGeneration == generation,
+                      self.currentEntryId == entryId, self.currentURL == url else { return }
+                do {
+                    let decoder = try result.get()
+                    try self.sfbPlayer.play(decoder)
+                    self.activeDecoder = decoder
+                    if startPaused { self.sfbPlayer.pause() }
+                    self.state = startPaused ? .paused : .playing
+                    Logger.info("Loaded audio: \(url.lastPathComponent)")
+                } catch {
                     self.handlePlaybackError(error, entryId: entryId)
                 }
             }
@@ -490,11 +429,6 @@ final class SFBPlaybackBackend: NSObject, PlaybackBackend {
         }
     }
 
-    private func startDecoder(_ decoder: any PCMDecoding) throws {
-        try sfbPlayer.play(decoder)
-        activeDecoder = decoder
-    }
-
     // A rendering completion identifies the exact decoder, even if its callback
     // reaches main after a replacement play. Let SFB stop its engine at EOF.
     func handleEndOfAudio(_ decoder: any PCMDecoding) {
@@ -595,6 +529,8 @@ final class SFBPlaybackBackend: NSObject, PlaybackBackend {
     /// Handle playback errors
     private func handlePlaybackError(_ error: Error, entryId: AudioEntryId) {
         Logger.error("Failed to play audio: \(error)")
+        sfbPlayer.stop()
+        activeDecoder = nil
         state = .stopped
 
         backendDelegate?.backendUnexpectedError(error: .engineError(error), entryId: entryId)

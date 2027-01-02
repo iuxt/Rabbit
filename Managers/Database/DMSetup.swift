@@ -407,6 +407,7 @@ extension DatabaseManager {
     // MARK: - Create All Indices
     static func createIndices(in db: Database) throws {
         // Tracks table indices
+        try createCueSourceIndex(in: db)
         try db.createIndexIfNotExists(name: "idx_tracks_artist", table: "tracks", columns: ["artist"])
         try db.createIndexIfNotExists(name: "idx_tracks_composer", table: "tracks", columns: ["composer"])
         try db.createIndexIfNotExists(name: "idx_tracks_genre", table: "tracks", columns: ["genre"])
@@ -482,6 +483,16 @@ extension DatabaseManager {
         try db.createIndexIfNotExists(name: "idx_album_aliases_canonical", table: "album_aliases", columns: ["canonical_album_id"])
 
         Logger.info("Created column indices")
+    }
+
+    static func createCueSourceIndex(in db: Database) throws {
+        // Keep the final trash check indexed even in a large batch. Invalid
+        // legacy JSON must not block a library upgrade.
+        try db.execute(sql: """
+            CREATE INDEX IF NOT EXISTS idx_tracks_cue_source
+                ON tracks(json_extract(cue_segment, '$.sourcePath'))
+                WHERE cue_segment IS NOT NULL AND json_valid(cue_segment);
+            """)
     }
     
     static func createLibraryIntegrityIndices(in db: Database) throws {

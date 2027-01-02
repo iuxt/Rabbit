@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Exercises the production file service on disposable MP3/FLAC/M4A/Ogg/WAV/AIFF/TTA files.
+# Exercises the production file service on disposable MP3/FLAC/M4A/Ogg/WAV/AIFF/TTA/WavPack files.
 # Build Debug first; override RABBIT_DERIVED_DATA_DIR and FFMPEG as needed.
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FFMPEG="${FFMPEG:-/opt/homebrew/bin/ffmpeg}"
@@ -23,9 +23,20 @@ CHECKOUTS="$DERIVED/SourcePackages/checkouts"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rabbit-embedded-content.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-for format in mp3 flac m4a ogg opus wav aiff tta; do
+for format in mp3 flac m4a ogg opus wav aiff tta wv; do
     "$FFMPEG" -hide_banner -loglevel error -f lavfi \
         -i 'sine=frequency=440:sample_rate=44100' -t 0.2 "$TMP_DIR/sample.$format"
+done
+
+# Generate raw tags without passing through the reader/writer under test.
+for format in m4a wv; do
+    if [[ "$format" == m4a ]]; then
+        fields=(-metadata grouping=GROUP_FIXTURE -metadata track=2/10 -metadata disc=2/7)
+    else
+        fields=(-metadata TRACKNUMBER=02/10 -metadata DISCNUMBER=2/7 -metadata BPM=112.5)
+    fi
+    "$FFMPEG" -hide_banner -loglevel error -f lavfi -i anullsrc -t 0.2 \
+        -metadata title=oldTitle -metadata lyrics=LYRICS_FIXTURE "${fields[@]}" "$TMP_DIR/raw.$format"
 done
 
 "$FFMPEG" -hide_banner -loglevel error -f lavfi \
@@ -34,6 +45,16 @@ done
 cat >"$TMP_DIR/Harness.swift" <<'SWIFT'
 import Foundation
 import SFBAudioEngine
+
+// These collaborators are unrelated to metadata reads, which skip artwork.
+enum Logger {
+    static func warning(_ message: String) { print(message) }
+    static func error(_ message: String) { print(message) }
+}
+enum AlbumArtFormat { static let maxArtworkSize = 16 * 1024 * 1024 }
+enum ImageUtils {
+    static func compressImage(from: Data, source: String?) -> Data? { fatalError("Unexpected image conversion") }
+}
 
 extension String {
     init(appLocalized key: String) { self = key }
@@ -45,10 +66,75 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 
 @main
 struct Harness {
+    static func checkReaders(_ snapshot: TrackMetadataSnapshot) async {
+        let url = snapshot.target.url
+        let expected = snapshot.tags
+        for reader: any MetadataReader in [SFBMetadataReader(), CrescendoMetadataReader()] {
+            let metadata = await reader.extractMetadata(from: url)
+            expect(metadata.readSucceeded, "Scanner could not read fixture")
+            expect(metadata.trackNumber == expected.trackNumber && metadata.totalTracks == expected.trackTotal,
+                   "Scanner and editor disagree on track numbers")
+            expect(metadata.discNumber == expected.discNumber && metadata.totalDiscs == expected.discTotal,
+                   "Scanner and editor disagree on disc numbers")
+            expect(metadata.extended.lyrics == snapshot.embeddedLyrics, "Scanner and editor disagree on lyrics")
+            if url.pathExtension == "m4a" {
+                expect(metadata.extended.grouping == "GROUP_FIXTURE", "Scanner lost MP4 grouping")
+            }
+        }
+    }
+
+    static func checkNativeTags(_ service: SFBTrackMetadataFileService, in directory: URL) async throws {
+        for format in ["m4a", "wv"] {
+            let original = directory.appendingPathComponent("raw." + format)
+            let url = directory.appendingPathComponent("title." + format)
+            try FileManager.default.copyItem(at: original, to: url)
+            let target = TrackMetadataEditTarget(trackID: nil, url: url)
+            guard case .loaded(let snapshot) = await service.load(target: target) else {
+                fatalError("Cannot load \(format) fixture")
+            }
+            expect(snapshot.embeddedLyrics == "LYRICS_FIXTURE", "\(format) grouping is not lyrics")
+            expect(snapshot.tags.trackTotal == 10 && snapshot.tags.discTotal == 7, "Editor lost combined totals")
+            await checkReaders(snapshot)
+            try await service.preflightWrite(target: snapshot.target)
+            let updated = try await service.write(target: snapshot.target, patch: .init(title: .set("newTitle")))
+            expect(updated.embeddedLyrics == "LYRICS_FIXTURE", "Title edit changed \(format) lyrics")
+
+            let edit = directory.appendingPathComponent("numbers." + format)
+            try FileManager.default.copyItem(at: url, to: edit)
+            let numbers = try await service.write(target: .init(trackID: nil, url: edit), patch: .init(
+                artist: .set("Artist"), album: .set("Album"), albumArtist: .set("Artist"),
+                composer: .set("Composer"), genre: .set("Rock"), releaseDate: .set("2026-01-01"),
+                trackNumber: .set(4), discTotal: .set(9), bpm: .set(99), compilation: .set(true),
+                comment: .set("Comment"), removeEmbeddedLyrics: true))
+            expect(numbers.tags.trackTotal == 10 && numbers.tags.discNumber == 2, "Lost untouched number in \(format)")
+            expect(numbers.embeddedLyrics == nil, "Grouping shadowed deleted lyrics")
+            let cleared = try await service.write(target: numbers.target, patch: .init(
+                trackTotal: .remove, discNumber: .remove, bpm: .remove, compilation: .set(false)))
+            expect(cleared.tags.discTotal == 9 && cleared.tags.trackNumber == 4, "Clearing paired fields failed")
+            await checkReaders(cleared)
+
+            let pairs = directory.appendingPathComponent("pairs." + format)
+            try FileManager.default.copyItem(at: original, to: pairs)
+            let totals = try await service.write(target: .init(trackID: nil, url: pairs),
+                                                 patch: .init(trackTotal: .set(21), discTotal: .set(12)))
+            expect(totals.tags.trackNumber == 2 && totals.tags.discNumber == 2, "Total edit changed numbers")
+            await checkReaders(totals)
+            let onlyTotals = try await service.write(target: totals.target,
+                                                     patch: .init(trackNumber: .remove, discNumber: .remove))
+            expect(onlyTotals.tags.trackTotal == 21 && onlyTotals.tags.discTotal == 12, "Removing numbers lost totals")
+            await checkReaders(onlyTotals)
+            let empty = try await service.write(target: onlyTotals.target,
+                                                patch: .init(trackTotal: .remove, discTotal: .remove))
+            expect(empty.tags.trackNumber == nil && empty.tags.discNumber == nil, "Empty pairs reappeared")
+            await checkReaders(empty)
+        }
+    }
+
     static func main() async throws {
         let service = SFBTrackMetadataFileService()
         let picture = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVxkAAAAASUVORK5CYII=")!
         let replacement = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        try await checkNativeTags(service, in: URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent())
         for path in CommandLine.arguments.dropFirst(2) {
             let source = URL(fileURLWithPath: path)
             let file = try AudioFile(readingPropertiesAndMetadataFrom: source)
@@ -156,14 +242,36 @@ xcrun swiftc -parse-as-library -swift-version 5 \
     "$ROOT_DIR/Core/Metadata/TrackMetadataEditModel.swift" \
     "$ROOT_DIR/Core/Metadata/ID3TrackMetadataWriter.swift" \
     "$ROOT_DIR/Core/Metadata/SFBTrackMetadataFileService.swift" \
+    "$ROOT_DIR/Core/MediaBackend.swift" "$ROOT_DIR/Models/Core/ExtendedMetadata.swift" \
+    "$ROOT_DIR/Core/Metadata/"{MetadataEngine,MetadataMapping,CrescendoMetadataReader,SFBMetadataReader}.swift \
     "$TMP_DIR/Harness.swift" "$TMP_DIR/bridge.o" "${OBJECTS[@]}" \
-    "${FRAMEWORK_FLAGS[@]}" -framework Accelerate -framework AudioToolbox \
+    "${FRAMEWORK_FLAGS[@]}" -framework Crescendo -framework Accelerate -framework AudioToolbox \
     -framework AVFAudio -framework CoreAudio -framework ImageIO -framework UniformTypeIdentifiers \
     -lc++ -lz -Xlinker -rpath -Xlinker "$PRODUCTS" -o "$TMP_DIR/harness"
 
 "$TMP_DIR/harness" "$TMP_DIR/replacement.jpg" "$TMP_DIR/sample.mp3" "$TMP_DIR/sample.flac" \
-    "$TMP_DIR/sample.m4a" "$TMP_DIR/sample.ogg" "$TMP_DIR/sample.opus" "$TMP_DIR/sample.wav" "$TMP_DIR/sample.aiff" "$TMP_DIR/sample.tta"
-for format in mp3 flac m4a ogg opus wav aiff tta; do
+    "$TMP_DIR/sample.m4a" "$TMP_DIR/sample.ogg" "$TMP_DIR/sample.opus" "$TMP_DIR/sample.wav" "$TMP_DIR/sample.aiff" "$TMP_DIR/sample.tta" "$TMP_DIR/sample.wv"
+python3 - "$TMP_DIR" "$(dirname "$FFMPEG")/ffprobe" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+
+def tags(name):
+    data = subprocess.check_output([sys.argv[2], "-v", "error", "-show_entries", "format_tags",
+                                    "-of", "json", str(Path(sys.argv[1]) / name)])
+    return {k.lower(): v for k, v in json.loads(data)["format"]["tags"].items()}
+
+for ext in ("m4a", "wv"):
+    before = tags("raw." + ext)
+    after = tags("title." + ext)
+    assert before["lyrics"] == "LYRICS_FIXTURE"
+    if ext == "m4a":
+        assert before["grouping"] == tags("numbers.m4a")["grouping"] == "GROUP_FIXTURE"
+    else:
+        assert (before["tracknumber"], before["discnumber"], before["bpm"]) == ("02/10", "2/7", "112.5")
+    assert after == dict(before, title="newTitle"), (before, after)
+    print("Verified title-only edit with ffprobe:", ext)
+PY
+for format in mp3 flac m4a ogg opus wav aiff tta wv; do
     before="$("$FFMPEG" -v error -i "$TMP_DIR/sample.$format" -map 0:a:0 -f hash -hash sha256 -)"
     for order in art-first lyrics-first; do
         after="$("$FFMPEG" -v error -i "$TMP_DIR/sample.$order.$format" -map 0:a:0 -f hash -hash sha256 -)"

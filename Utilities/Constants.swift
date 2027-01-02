@@ -96,7 +96,7 @@ enum About {
     static let appWiki = "https://github.com/iuxt/Rabbit/wiki"
     static let sponsor = "https://github.com/sponsors/iuxt"
     // Synchronized from VERSION by scripts/version.py.
-    static let appVersion = "3.0.8"
+    static let appVersion = "3.0.9"
     static let appBuild = appVersion
     static let knownArtistsSampleFile = "known_artists_YYYYMMDD.txt"
 }
@@ -270,7 +270,6 @@ extension Notification.Name {
     static let playPlaylistTracks = Notification.Name("playPlaylistTracks")
     static let trackTableSortChanged = Notification.Name("trackTableSortChanged")
     static let trackTableRowSizeChanged = Notification.Name("trackTableRowSizeChanged")
-    static let createPlaylistFromSelection = Notification.Name("createPlaylistFromSelection")
     static let trackSelectionChanged = Notification.Name("trackSelectionChanged")
     
     static let focusSearchField = Notification.Name("FocusSearchField")

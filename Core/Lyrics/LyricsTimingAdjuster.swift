@@ -8,6 +8,7 @@ enum LyricsTimingAdjuster {
     enum Failure: LocalizedError {
         case unsupportedEncoding
         case invalidTimestamp
+        case unsupportedTimestamp
         case noTimestamps
         case fileChanged
         case unsafeFile
@@ -16,6 +17,7 @@ enum LyricsTimingAdjuster {
             switch self {
             case .unsupportedEncoding: String(appLocalized: "This lyric file's encoding cannot be saved safely.")
             case .invalidTimestamp: String(appLocalized: "The adjustment would move a timestamp before the start of the song.")
+            case .unsupportedTimestamp: String(appLocalized: "This lyric file contains an invalid or out-of-range timestamp.")
             case .noTimestamps: String(appLocalized: "No adjustable timestamps were found in this lyric file.")
             case .fileChanged: String(appLocalized: "The lyric file changed while the adjustment was open. Reopen it and try again.")
             case .unsafeFile: String(appLocalized: "This lyric file cannot be edited safely.")
@@ -113,7 +115,7 @@ enum LyricsTimingAdjuster {
         try matches(in: text, source: source).flatMap { match in
             try match.ranges.map { range in
                 guard let time = parseTime((text as NSString).substring(with: range), source: source) else {
-                    throw Failure.invalidTimestamp
+                    throw Failure.unsupportedTimestamp
                 }
                 return time
             }
@@ -165,17 +167,16 @@ enum LyricsTimingAdjuster {
             guard let time = parseTime(raw, source: source), time + offset >= -0.000_001 else {
                 throw Failure.invalidTimestamp
             }
-            output.replaceCharacters(in: range, with: formatTime(max(0, time + offset), like: raw, source: source))
+            guard let shifted = TTMLLyricsParser.checkedTime(max(0, time + offset)) else {
+                throw Failure.unsupportedTimestamp
+            }
+            output.replaceCharacters(in: range, with: formatTime(shifted, like: raw, source: source))
         }
         return output as String
     }
 
     private static func parseTime(_ raw: String, source: LyricsSource) -> TimeInterval? {
-        if source == .ttml {
-            if raw.hasSuffix("ms"), let value = Double(raw.dropLast(2)) { return value / 1000 }
-            if raw.hasSuffix("s"), let value = Double(raw.dropLast()) { return value }
-            if !raw.contains(":"), let value = Double(raw), value.isFinite, value >= 0 { return value }
-        }
+        if source == .ttml { return TTMLLyricsParser.time(raw) }
         let parts = raw.replacingOccurrences(of: ",", with: ".").split(separator: ":").map(String.init)
         guard (2...3).contains(parts.count), let seconds = Double(parts.last!),
               seconds >= 0, seconds < 60 else { return nil }
@@ -184,7 +185,7 @@ enum LyricsTimingAdjuster {
               parts.count != 3 || leading[1] < 60 else { return nil }
         let result = parts.count == 2 ? leading[0] * 60 + seconds
             : leading[0] * 3600 + leading[1] * 60 + seconds
-        return result.isFinite ? result : nil
+        return TTMLLyricsParser.checkedTime(result)
     }
 
     private static func formatTime(_ value: TimeInterval, like raw: String, source: LyricsSource) -> String {

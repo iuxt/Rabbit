@@ -159,8 +159,9 @@ enum TTMLLyricsParser {
         guard eligible.count >= 2 else { return [:] }
 
         // Performer definitions give the stable v1/v2 order even if v2 sings first.
-        var ordered = agents.compactMap { $0.attributes["id"] }.filter { eligible.contains($0) }
-        ordered.append(contentsOf: eligible.filter { !ordered.contains($0) }.sorted())
+        var remaining = eligible
+        var ordered = agents.compactMap { $0.attributes["id"] }.filter { remaining.remove($0) != nil }
+        ordered.append(contentsOf: remaining.sorted())
         guard ordered.count >= 2 else { return [:] }
         return [ordered[0]: .left, ordered[1]: .right]
     }
@@ -277,11 +278,17 @@ enum TTMLLyricsParser {
 
     private static func endTime(of attributes: [String: String], start: TimeInterval) -> TimeInterval? {
         if let end = time(attributes["end"]) { return end }
-        if let duration = time(attributes["dur"]) { return start + duration }
+        if let duration = time(attributes["dur"]) { return checkedTime(start + duration) }
         return nil
     }
 
-    private static func time(_ raw: String?) -> TimeInterval? {
+    // Playback and timing edits must agree on the range. This also keeps the
+    // formatted time components and the microsecond tick count representable.
+    static func checkedTime(_ value: TimeInterval) -> TimeInterval? {
+        value.isFinite && value >= 0 && value <= Double(Int32.max) ? value : nil
+    }
+
+    static func time(_ raw: String?) -> TimeInterval? {
         guard let raw else { return nil }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let result: Double?
@@ -303,8 +310,7 @@ enum TTMLLyricsParser {
                 result = nil
             }
         }
-        guard let result, result.isFinite, result >= 0 else { return nil }
-        return result
+        return result.flatMap(checkedTime)
     }
 
     private struct Timing { let start: TimeInterval; let end: TimeInterval }

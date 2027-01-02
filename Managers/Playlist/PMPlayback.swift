@@ -172,7 +172,11 @@ extension PlaylistManager {
             return false
         }
 
-        currentQueue.remove(at: removalIndex)
+        // A removed file cannot play at any of its other queue positions.
+        let successorIndex = currentQueue[..<removalIndex].reduce(into: 0) { count, item in
+            if !matchesRemovedTrack(item) { count += 1 }
+        }
+        currentQueue.removeAll(where: matchesRemovedTrack)
 
         guard !currentQueue.isEmpty else {
             currentQueueIndex = -1
@@ -180,8 +184,8 @@ extension PlaylistManager {
         }
 
         let nextIndex: Int
-        if removalIndex < currentQueue.count {
-            nextIndex = removalIndex
+        if successorIndex < currentQueue.count {
+            nextIndex = successorIndex
         } else if repeatMode == .all {
             nextIndex = 0
         } else {

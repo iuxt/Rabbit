@@ -65,6 +65,23 @@ import Foundation
  precondition(m.currentQueue.map(\.title) == ["0", "2", "3"])
  _ = m.playNextAfterRemovingCurrentTrack(tracks[0])
  precondition(a.currentTrack?.trackId == 2)
+ for (order, position, mode, remaining, nextIndex): ([Int], Int, RepeatMode, [Int64], Int) in [
+    ([0,0,0,1], 0, .off, [1], 0),
+    ([0,1,0,0,2,0,3], 2, .off, [1,2,3], 1),
+    ([1,0,2,0], 3, .all, [1,2], 0),
+    ([1,0,2,0], 3, .off, [1,2], -1),
+    ([0,0], 1, .all, [], -1)
+ ] {
+    m.currentQueue = order.map { tracks[$0].withRowID(UUID()) }
+    m.currentQueueIndex = position; m.repeatMode = mode; a.currentTrack = nil
+    let revision = m.queueRevision
+    let played = m.playNextAfterRemovingCurrentTrack(tracks[0])
+    m.removeTrashedTrackFromQueue(tracks[0])
+    precondition(m.queueRevision == revision + 1 && m.currentQueue.compactMap(\.trackId) == remaining)
+    precondition(m.currentQueueIndex == nextIndex && played == (nextIndex >= 0))
+    precondition(a.currentTrack?.trackId == (played ? remaining[nextIndex] : nil))
+ }
+ m.repeatMode = .off
  m.currentQueue = tracks; m.currentQueueIndex = 2
  m.removeTrashedTrackFromQueue(tracks[0]); precondition(m.currentQueueIndex == 1)
  let state = PlaybackState(currentTrack: tracks[1], playbackPosition: 10, queue: .init(tracks),
@@ -357,7 +374,9 @@ methods += '\n' + '\n'.join(method(manager, name) for name in ['func sortPlaylis
 methods = methods.replace('UserDefaults.standard', 'defaults')
 (out / 'Routing.swift').write_text('''import Foundation
 enum Kind { case regular, smart }
-struct Playlist { var id = UUID(); var name: String; var type: Kind; var isUserEditable = true; var sortOrder = 0; var dateModified = Date() }
+enum PlaylistFileStoreError: Error { case fileChanged }
+struct Backing { let fileURL: URL; let fileIdentity: Int }
+struct Playlist { var id = UUID(); var name: String; var type: Kind; var isUserEditable = true; var sortOrder = 0; var dateModified = Date(); var fileBacking: Backing? }
 @MainActor final class DatabaseManager {
  var deleted: UUID?; var renamed: UUID?; var pinName: String?
  func deletePlaylist(_ id: UUID) async throws { deleted = id }
@@ -434,9 +453,22 @@ swiftc -parse-as-library Utilities/AppPreferences.swift "$test_dir/Routing.swift
 # Exercise the synchronous UI cache against an isolated persistence spy.
 cat > "$test_dir/Sort.swift" <<'SWIFT'
 import Foundation
-enum TrackSortField: String { case title, dateAdded }
+enum TrackSortField: String { case title, dateAdded, custom }
+struct Track {}
+struct Playlist { let id = UUID() }
+extension Notification.Name { static let navigateToPlaylists = Notification.Name("navigateToPlaylists") }
+@MainActor struct NewPlaylist {
+    func createPlaylist(name: String, tracks: [Track]) async -> Playlist? { Playlist() }
+SWIFT
+sed -n '/^    func createRegularPlaylist(/,/^    }/p' Managers/Playlist/PMRegularPlaylists.swift >> "$test_dir/Sort.swift"
+cat >> "$test_dir/Sort.swift" <<'SWIFT'
+}
 @main struct Test {
- @MainActor static func main() {
+ @MainActor static func main() async {
+    let edited = await NewPlaylist().createRegularPlaylist(name: "Reordered", preserveOrder: true)!
+    let plain = await NewPlaylist().createRegularPlaylist(name: "Default")!
+    precondition(PlaylistSortManager.shared.getSortField(for: edited.id) == .custom)
+    precondition(!PlaylistSortManager.shared.hasSortPreference(for: plain.id))
     let playlist = UUID(), initial = PlaylistSortManager()
     var values: [UUID: PlaylistSortPreference] = [:]
     initial.configure(values) { values[$0] = $1 }

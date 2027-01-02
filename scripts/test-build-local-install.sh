@@ -80,6 +80,7 @@ SH
 
 cat > "$tmpdir/bin/mv" <<'SH'
 #!/bin/bash
+if [[ "$1" == */previous.app ]] && [ "${MOCK_RESTORE_FAIL:-false}" = true ]; then exit 46; fi
 if [[ "$2" == */previous.app ]]; then
     [ ! -f "$MOCK_RUNNING" ] || exit 47
     printf 'backup\n' >> "$MOCK_EVENTS"
@@ -90,6 +91,30 @@ if [[ "$1" == */.Rabbit-install.*/Rabbit.app ]]; then
     if [ "${MOCK_REPLACE_FAIL:-false}" = true ]; then exit 44; fi
 fi
 /bin/mv "$@"
+SH
+
+# A private stage is visible only through the simulated sudo command.
+# Ordinary shell tests on its reported path must not see previous.app.
+cat > "$tmpdir/bin/sudo" <<'SH'
+#!/bin/bash
+case "$1" in
+    -v) exit 0 ;;
+    mktemp)
+        shift
+        visible="$(mktemp "$@")" || exit 1
+        /bin/mv "$visible" "$visible.private" || exit 1
+        printf '%s\n' "$visible"
+        exit 0 ;;
+esac
+args=()
+for arg in "$@"; do
+    case "$arg" in
+        */.Rabbit-install.*/*) arg="${arg%/*}.private/${arg##*/}" ;;
+        */.Rabbit-install.*) arg="$arg.private" ;;
+    esac
+    args+=("$arg")
+done
+"${args[@]}"
 SH
 
 cat > "$tmpdir/bin/pgrep" <<'SH'
@@ -263,6 +288,24 @@ if MOCK_XATTR_FAIL=true run_build; then fail "Quarantine removal failure returne
 assert_old_app
 assert_no_staging
 if rg -Fx 'launch' "$MOCK_EVENTS" >/dev/null; then fail "The app launched after quarantine removal failed"; fi
+
+# Simulate a protected destination without requiring root, including on CI
+# runners that have write access to every fixture directory.
+sed 's/^USE_SUDO=false$/USE_SUDO=true/' "$repo_root/build.sh" > "$fixture/build.sh"
+for failure in MOCK_COPY_FAIL MOCK_REPLACE_FAIL MOCK_XATTR_FAIL; do
+    seed_old_app
+    export "$failure=true"
+    if run_build; then fail "Privileged $failure returned success"; fi
+    unset "$failure"
+    assert_old_app
+    assert_no_staging
+done
+seed_old_app
+if MOCK_XATTR_FAIL=true MOCK_RESTORE_FAIL=true run_build; then fail "Restore failure returned success"; fi
+backup=("$tmpdir/Applications"/.Rabbit-install.*/previous.app)
+[ "$(cat "${backup[0]}/version")" = 'old version' ] || fail "Restore failure destroyed the only old app"
+rm -rf "${backup[0]%/previous.app}"
+cp "$repo_root/build.sh" "$fixture/build.sh"
 
 seed_old_app
 if MOCK_QUIT_FAIL=true run_build; then fail "Quit failure returned success"; fi

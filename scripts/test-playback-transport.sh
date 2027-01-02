@@ -138,3 +138,112 @@ SWIFT
 } > "$tmp/main.swift"
 swiftc "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test"
+
+# Share a delayed database open between Shortcuts and the first window.
+# No real database, folders, playback engine, or App Intents service is used.
+{
+sed '/^struct LibraryStartupView/,$d' Application/LibraryStartup.swift
+cat Managers/Automation/{AutomationManager,AMContent}.swift
+sed -n '/^enum AutomationLibrary {/,/^}/p' Managers/Automation/AutomationEntities.swift
+cat <<'SWIFT'
+extension String { init(appLocalized value: String) { self = value } }
+enum Logger { static func critical(_ value: String) {} }
+enum LibraryFilterType { case artists }
+struct LibraryFilterItem { var isAllItem = false; let name: String }
+struct AlbumEntity { let name: String; let trackCount: Int; let albumId: Int64? }
+struct Track { let title: String }
+enum PlaylistPlaybackError: Error { case empty }
+enum OpenFailure: Error { case unavailable }
+
+final class DatabaseManager {
+    static let gate = DispatchSemaphore(value: 0)
+    static var attempts = 0
+    init() throws {
+        precondition(!Thread.isMainThread)
+        Self.attempts += 1
+        if Self.attempts == 1 { throw OpenFailure.unavailable }
+        precondition(Self.gate.wait(timeout: .now() + 5) == .success)
+    }
+    func readFolders() throws -> [String] { ["Music"] }
+    func getTracksForAlbumEntity(_ album: AlbumEntity) -> [Track] { [] }
+}
+final class LibraryManager {
+    let databaseManager: DatabaseManager
+    let cachedLibraryCategories: [LibraryFilterType: [LibraryFilterItem]] = [:]
+    let albumEntities: [AlbumEntity] = []
+    var entitiesLoaded = true, foldersReady = false
+    var entityLoadTask: Task<Void, Never>?
+    init(_ database: DatabaseManager) { databaseManager = database }
+    func loadEntities() {}
+    @MainActor func waitForFolderLocations() async -> Bool {
+        while !foldersReady && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
+        return foldersReady
+    }
+    func getTracksBy(filterType: LibraryFilterType, value: String) -> [Track] {
+        precondition(!Thread.isMainThread && foldersReady)
+        return value == "Artist" ? [Track(title: "A")] : []
+    }
+    func getLibraryFilterItemsFromDatabase(for: LibraryFilterType) -> [LibraryFilterItem] {
+        precondition(!Thread.isMainThread && foldersReady)
+        return [LibraryFilterItem(name: "Artist")]
+    }
+}
+@MainActor final class PlaylistManager {
+    var titles: [String] = []
+    func playTrack(_ track: Track, fromTracks: [Track]) { titles.append(track.title) }
+    func tracksForPlayback(playlistID: UUID) async throws -> [Track] { [] }
+    func enqueue(_ tracks: [Track], playNext: Bool) { titles += tracks.map(\.title) }
+}
+final class PlaybackManager {}
+@MainActor final class AppCoordinator {
+    static var shared: AppCoordinator?
+    let libraryManager: LibraryManager
+    let playlistManager = PlaylistManager()
+    let playbackManager = PlaybackManager()
+    init(databaseManager: DatabaseManager, initialFolders: [String]) {
+        libraryManager = LibraryManager(databaseManager)
+        Self.shared = self
+    }
+}
+@main struct Test {
+    @MainActor static func main() async throws {
+        let manager = AutomationManager.shared
+        do {
+            try await manager.play(filterType: .artists, value: "Artist")
+            fatalError("Failed open reported success")
+        } catch OpenFailure.unavailable {}
+        let startup = LibraryStartup.shared
+        precondition(startup.failure != nil)
+        startup.open()
+        let play = Task { try await manager.play(filterType: .artists, value: "Artist") }
+        let picker = Task { try await AutomationLibrary.values(for: .artists) }
+        let cancelled = Task { try await manager.play(filterType: .artists, value: "Artist") }
+        do {
+            try await AutomationManager.readLibrary(timeout: .milliseconds(30)) { _ -> Void in
+                fatalError("Timed-out lookup was executed")
+            }
+            fatalError("Timeout reported success")
+        } catch AutomationLibraryError.timedOut {}
+        cancelled.cancel()
+        do { try await cancelled.value; fatalError("Cancelled intent reported success") }
+        catch is CancellationError {}
+
+        DatabaseManager.gate.signal()
+        let coordinator = try await startup.readyCoordinator()
+        precondition(DatabaseManager.attempts == 2 && coordinator.playlistManager.titles.isEmpty)
+        coordinator.libraryManager.foldersReady = true
+        try await play.value
+        let names = try await picker.value
+        precondition(names == ["Artist"] && coordinator.playlistManager.titles == ["A"])
+        do {
+            try await manager.play(filterType: .artists, value: "Missing")
+            fatalError("Empty request reported success")
+        } catch AutomationLibraryError.noTracks {}
+        precondition(coordinator.playlistManager.titles == ["A"])
+        print("Shortcuts shared open, retry, folder wait, timeout, cancellation and empty match passed.")
+    }
+}
+SWIFT
+} > "$tmp/Automation.swift"
+swiftc -parse-as-library "$tmp/Automation.swift" -o "$tmp/automation"
+"$tmp/automation"

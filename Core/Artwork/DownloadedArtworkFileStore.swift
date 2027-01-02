@@ -86,7 +86,14 @@ actor DownloadedArtworkFileStore: DownloadedArtworkWriting {
         let ambiguous = ExternalArtworkResolver.albumNamedArtworkURL(
             forAudioURL: audioURL, albumTitle: album, candidates: [shared]) != nil
             || isAmbiguous(shared, for: audioURL, among: files)
-        let useSpecific = ambiguous || FileManager.default.fileExists(atPath: specific.path)
+        // With other tracks present the stem may be another album's title,
+        // even when it matches no other audio filename. Do not replace or
+        // create a shared album cover for a single-song edit.
+        let hasNeighbors = files.contains {
+            $0.lastPathComponent != audioURL.lastPathComponent &&
+                (AudioFormat.isSupported($0.pathExtension) || $0.pathExtension.lowercased() == "cue")
+        }
+        let useSpecific = ambiguous || hasNeighbors || FileManager.default.fileExists(atPath: specific.path)
         let destination = useSpecific ? try specificDestination(for: audioURL, among: files) : shared
         return try publish(image, anchorURL: audioURL, destination: destination, overwrite: overwrite)
     }

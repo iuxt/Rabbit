@@ -11,6 +11,9 @@ extension LibraryManager {
         guard !ids.isEmpty else { throw DatabaseError.invalidTrackId }
         let paths = Set(removed.map(\.libraryPath))
         try await databaseManager.cleanupAfterTrackRemoval(Array(ids))
+        await MainActor.run {
+            AppCoordinator.shared?.playlistManager.refreshAfterTrackRemoval(ids)
+        }
         await loadPinnedItems()
 
         // Deletion can promote a previously hidden duplicate. Reload the visible

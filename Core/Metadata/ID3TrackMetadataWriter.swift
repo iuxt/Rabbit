@@ -9,14 +9,15 @@ enum ID3TrackMetadataContainer: Equatable, Sendable {
     case trueAudio
     case flac
     case ogg
-    case nativeMetadata
+    case mp4
+    case ape
     case unsafeID3Carrier
 
     var supportsSelectiveWriting: Bool {
         switch self {
-        case .mpeg, .wave, .aiff, .trueAudio, .flac, .ogg:
+        case .mpeg, .wave, .aiff, .trueAudio, .flac, .ogg, .mp4, .ape:
             return true
-        case .none, .nativeMetadata, .unsafeID3Carrier:
+        case .none, .unsafeID3Carrier:
             return false
         }
     }
@@ -56,11 +57,24 @@ enum ID3TrackMetadataWriter {
         case PTID3ContainerKindVorbis.rawValue, PTID3ContainerKindOggFLAC.rawValue,
              PTID3ContainerKindOpus.rawValue, PTID3ContainerKindSpeex.rawValue:
             return .ogg
-        case PTID3ContainerKindNativeMetadata.rawValue:
-            return .nativeMetadata
+        case PTID3ContainerKindMP4.rawValue:
+            return .mp4
+        case PTID3ContainerKindAPE.rawValue, PTID3ContainerKindMPC.rawValue, PTID3ContainerKindWavPack.rawValue:
+            return .ape
         default:
             return .none
         }
+    }
+
+    static func mp4Text(at url: URL) -> (lyrics: String?, grouping: String?)? {
+        var lyrics: UnsafeMutablePointer<CChar>?
+        var grouping: UnsafeMutablePointer<CChar>?
+        defer {
+            free(lyrics)
+            free(grouping)
+        }
+        guard url.path.withCString({ PTMP4CopyTextAtPath($0, &lyrics, &grouping) }) else { return nil }
+        return (lyrics.map { String(cString: $0) }, grouping.map { String(cString: $0) })
     }
 
     static func write(_ patch: TrackMetadataPatch, to url: URL) throws {
@@ -113,7 +127,7 @@ enum ID3TrackMetadataWriter {
             let detail = errorBuffer.withUnsafeBufferPointer { buffer in
                 guard let baseAddress = buffer.baseAddress,
                       baseAddress.pointee != 0 else {
-                    return "TagLib could not save the ID3v2 tag."
+                    return "TagLib could not save the audio tags."
                 }
                 return String(cString: baseAddress)
             }

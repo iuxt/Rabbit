@@ -2,6 +2,22 @@ import Foundation
 import GRDB
 
 extension DatabaseManager {
+    /// Called by the trash worker. During reconciliation virtual rows can already
+    /// exist while the old whole-file row still awaits removal.
+    func canTrashAudioFile(trackId: Int64, path: String) throws -> Bool {
+        try dbQueue.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (
+                    SELECT 1 FROM tracks WHERE id = ? AND path = ? AND cue_segment IS NULL
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM tracks
+                    WHERE cue_segment IS NOT NULL AND json_valid(cue_segment)
+                      AND json_extract(cue_segment, '$.sourcePath') = ?
+                )
+                """, arguments: [trackId, path, path]) == true
+        }
+    }
+
     /// Prepare a whole sheet before changing the database. An invalid or missing
     /// source leaves ordinary audio import available instead of hiding the rip.
     func prepareCueTracks(
@@ -10,6 +26,7 @@ extension DatabaseManager {
     ) async throws -> [(FullTrack, TrackMetadata)] {
         guard !sheets.isEmpty else { return [] }
         let sourceIndex = CueSheet.SourceIndex(audioURLs)
+        let existingSheets = Set(existing.values.compactMap { $0.cueSegment?.sheetPath })
         var result: [(FullTrack, TrackMetadata)] = []
         var claimedSources = Set<String>()
         var metadataByPath: [String: TrackMetadata] = [:]
@@ -21,17 +38,25 @@ extension DatabaseManager {
                     throw CueSheet.ParseError.invalidSheet
                 }
                 for source in Set(sources) where metadataByPath[source.path] == nil {
-                    metadataByPath[source.path] = await MetadataEngine.extractMetadata(from: source)
-                    guard metadataByPath[source.path]?.readSucceeded == true else {
+                    let metadata = await MetadataEngine.extractMetadata(from: source)
+                    guard metadata.readSucceeded else {
                         // Abort before reconciliation: a transient read failure
                         // must not replace existing virtual tracks with a whole file.
                         throw DatabaseError.scanFailed("Cannot read metadata: \(source.path)")
                     }
+                    metadataByPath[source.path] = metadata
+                }
+                if existingSheets.contains(sheetURL.path),
+                   let unavailable = sources.first(where: {
+                       guard let duration = metadataByPath[$0.path]?.duration else { return true }
+                       return !duration.isFinite || duration <= 0
+                   }) {
+                    // A tag-only read does not establish that the sheet is invalid.
+                    // Let the caller invalidate the scan hash and retry next time.
+                    throw DatabaseError.scanFailed("Cannot read duration: \(unavailable.path)")
                 }
                 var prepared: [(FullTrack, TrackMetadata)] = []
-                // Use one album artist for the whole sheet, including compilations.
-                let albumArtist = sheet.performer ?? metadataByPath[sources[0].path]?.albumArtist
-                    ?? metadataByPath[sources[0].path]?.artist ?? "Unknown Artist"
+                let albumArtist = cueAlbumArtist(sheet, metadata: metadataByPath[sources[0].path])
                 let albumTitle = sheet.title ?? sheetURL.deletingPathExtension().lastPathComponent
                 for (index, entry) in sheet.entries.enumerated() {
                     let source = sources[index]
@@ -86,6 +111,22 @@ extension DatabaseManager {
             }
         }
         return result
+    }
+
+    private func cueAlbumArtist(_ sheet: CueSheet, metadata: TrackMetadata?) -> String {
+        func name(_ value: String?) -> String? {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty, value != "Unknown Artist", value != "Unknown Album Artist" else { return nil }
+            return value
+        }
+        if let artist = name(sheet.performer) ?? name(metadata?.albumArtist) ?? name(metadata?.artist) {
+            return artist
+        }
+        // Normalization ignores "Unknown Artist" and otherwise falls back to
+        // individual performers, splitting a single release into several albums.
+        let performers = Set(sheet.entries.compactMap { name($0.performer) })
+        if performers.count > 1 || metadata?.compilation == true { return "Various Artists" }
+        return performers.first ?? "Unknown Artist"
     }
 
     func saveCueTracks(_ tracks: [(FullTrack, TrackMetadata)]) async throws {

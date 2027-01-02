@@ -122,7 +122,7 @@ extension DatabaseManager {
     /// Build WHERE clause from smart playlist criteria
     internal func buildWhereClause(for criteria: SmartPlaylistCriteria, artists: [Artist], genres: [Genre]) -> SQLExpression? {
         let expressions = criteria.rules.compactMap { rule in
-            buildExpression(for: rule, artists: artists, genres: genres)
+            buildExpression(for: rule)
         }
         
         guard !expressions.isEmpty else { return nil }
@@ -144,7 +144,7 @@ extension DatabaseManager {
     }
     
     /// Build SQL expression for a single rule
-    private func buildExpression(for rule: SmartPlaylistCriteria.Rule, artists: [Artist], genres: [Genre]) -> SQLExpression? {
+    private func buildExpression(for rule: SmartPlaylistCriteria.Rule) -> SQLExpression? {
         switch rule.field {
         case "playCount":
             return buildNumericExpression(column: Track.Columns.playCount, rule: rule)
@@ -159,7 +159,7 @@ extension DatabaseManager {
             return buildStringExpression(column: Track.Columns.title, rule: rule)
             
         case "artist":
-            return buildArtistExpression(rule: rule, artists: artists)
+            return buildStringExpression(column: Track.Columns.artist, rule: rule)
             
         case "album":
             return buildStringExpression(column: Track.Columns.album, rule: rule)
@@ -168,13 +168,13 @@ extension DatabaseManager {
             return buildStringExpression(column: Track.Columns.albumArtist, rule: rule)
             
         case "genre":
-            return buildGenreExpression(rule: rule, genres: genres)
+            return buildStringExpression(column: Track.Columns.genre, rule: rule)
             
         case "year":
             return buildYearExpression(column: Track.Columns.year, rule: rule)
             
         case "composer":
-            return buildComposerExpression(rule: rule, artists: artists)
+            return buildStringExpression(column: Track.Columns.composer, rule: rule)
 
         case "duration":
             return buildNumericExpression(column: Track.Columns.duration, rule: rule)
@@ -197,7 +197,11 @@ extension DatabaseManager {
     // MARK: - Helper Methods
     
     /// Build LIKE pattern based on condition
-    private func buildLikePattern(for value: String, condition: SmartPlaylistCriteria.Condition) -> String {
+    private func buildLikePattern(for input: String, condition: SmartPlaylistCriteria.Condition) -> String {
+        // Only the rule adds wildcards. Escape the escape character first.
+        let value = input.replacingOccurrences(of: "!", with: "!!")
+            .replacingOccurrences(of: "%", with: "!%")
+            .replacingOccurrences(of: "_", with: "!_")
         switch condition {
         case .contains:
             return "%\(value)%"
@@ -220,7 +224,7 @@ extension DatabaseManager {
         case .contains, .startsWith, .endsWith:
             // Case-insensitive pattern matching
             let pattern = buildLikePattern(for: rule.value, condition: rule.condition)
-            return column.collating(.nocase).like(pattern)
+            return column.collating(.nocase).like(pattern, escape: "!")
         default:
             return nil
         }
@@ -310,62 +314,6 @@ extension DatabaseManager {
         default:
             return buildStringExpression(column: column, rule: rule)
         }
-    }
-    
-    // MARK: - Normalized Table Expressions
-    
-    private func buildArtistExpression(rule: SmartPlaylistCriteria.Rule, artists: [Artist]) -> SQLExpression? {
-        // Match against the denormalized artist column. Querying the normalized track_artists
-        // table here would need a raw SQL literal subquery, so we accept the same limitation
-        // as genre/composer matching and compare the track's own artist string.
-        switch rule.condition {
-        case .equals:
-            return Track.Columns.artist.collating(.nocase) == rule.value
-        case .contains, .startsWith, .endsWith:
-            let pattern = buildLikePattern(for: rule.value, condition: rule.condition)
-            return Track.Columns.artist.collating(.nocase).like(pattern)
-        default:
-            return buildStringExpression(column: Track.Columns.artist, rule: rule)
-        }
-    }
-    
-    private func buildGenreExpression(rule: SmartPlaylistCriteria.Rule, genres: [Genre]) -> SQLExpression? {
-        switch rule.condition {
-        case .equals:
-            // Find matching genre by exact name
-            let matchingGenreIds = genres.compactMap { genre -> Int64? in
-                if genre.name == rule.value {
-                    return genre.id
-                }
-                return nil
-            }
-            
-            if !matchingGenreIds.isEmpty {
-                // For now, fall back to denormalized column
-                // This is because we can't easily create complex subqueries without SQL literals
-                return Track.Columns.genre.collating(.nocase) == rule.value
-            }
-            
-            // Fall back to denormalized column
-            return Track.Columns.genre.collating(.nocase) == rule.value
-            
-        case .contains, .startsWith, .endsWith:
-            // For partial matching
-            let pattern = buildLikePattern(for: rule.value, condition: rule.condition)
-            
-            // Use denormalized column for genre pattern matching
-            return Track.Columns.genre.collating(.nocase).like(pattern)
-            
-        default:
-            return buildStringExpression(column: Track.Columns.genre, rule: rule)
-        }
-    }
-    
-    private func buildComposerExpression(rule: SmartPlaylistCriteria.Rule, artists: [Artist]) -> SQLExpression? {
-        // For composer, we'll primarily use the denormalized column
-        // since the normalized data is in track_artists with role='composer'
-        // and we can't easily query that without SQL literals
-        buildStringExpression(column: Track.Columns.composer, rule: rule)
     }
     
     // MARK: - Sorting

@@ -183,6 +183,50 @@ if stage_installer_ds_store "$BUILD_DIR/layout.bad" "$BUILD_DIR/invalid" "$title
     exit 1
 fi
 
+# Run the same conditional path as create_installer, with no Apple service
+# calls or archives. A failed command must stop all later notarization steps.
+(
+    ditto() {
+        calls="${calls} archive"
+        : > "${!#}"
+        [ "$failure" != archive ]
+    }
+    xcrun() {
+        calls="$calls $2"
+        case "$2" in
+            submit) [ "$3" = "$expected_submission" ] || exit 1 ;;
+            staple|validate) [ "$3" = "$expected_target" ] || exit 1 ;;
+            *) exit 1 ;;
+        esac
+        [ "$failure" != "$2" ]
+    }
+    for type in app dmg; do
+        expected_target="$BUILD_DIR/Mock Rabbit.$type"
+        expected_submission="$expected_target"
+        prefix=""
+        if [ "$type" = app ]; then
+            expected_submission="$expected_target.zip"
+            prefix=" archive"
+        fi
+        for failure in archive submit staple validate none; do
+            if [ "$type" = dmg ] && [ "$failure" = archive ]; then continue; fi
+            calls=""
+            if notarize "$expected_target" "$type" > /dev/null 2>&1; then
+                [ "$failure" = none ] || exit 1
+            else
+                [ "$failure" != none ] || exit 1
+            fi
+            case "$failure" in
+                archive) expected="$prefix" ;;
+                submit) expected="$prefix submit" ;;
+                staple) expected="$prefix submit staple" ;;
+                *) expected="$prefix submit staple validate" ;;
+            esac
+            [ "$calls" = "$expected" ] && [ ! -e "$expected_target.zip" ] || exit 1
+        done
+    done
+)
+
 # Optional macOS smoke test with an empty fixture app. No Xcode build or Finder UI.
 if [ "${1:-}" = --integration ]; then
     VERSION=3.2.1

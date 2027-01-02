@@ -154,6 +154,22 @@ enum DatabaseMigrator {
                 """)
         }
 
+        migrator.registerMigration("v23_cue_source_and_album_identity") { db in
+            try DatabaseManager.createCueSourceIndex(in: db)
+            // An empty hash schedules incremental reconciliation of split sheets.
+            // Preserve NULL, which requests a full retry after an incomplete scan.
+            try db.execute(sql: """
+                UPDATE folders SET shasum_hash = ''
+                WHERE shasum_hash IS NOT NULL AND id IN (
+                    SELECT folder_id FROM tracks
+                    WHERE cue_segment IS NOT NULL AND json_valid(cue_segment)
+                      AND TRIM(COALESCE(album_artist, '')) IN ('', 'Unknown Artist', 'Unknown Album Artist')
+                    GROUP BY folder_id, json_extract(cue_segment, '$.sheetPath')
+                    HAVING COUNT(DISTINCT album_id) > 1
+                );
+                """)
+        }
+
         return migrator
     }
 

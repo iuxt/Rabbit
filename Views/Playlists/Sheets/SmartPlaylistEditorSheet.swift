@@ -93,7 +93,11 @@ struct SmartPlaylistEditorSheet: View {
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        rules.contains { $0.isComplete }
+        !hasInvalidDuration && rules.contains { $0.isComplete }
+    }
+
+    private var hasInvalidDuration: Bool {
+        rules.contains { $0.field.valueKind == .duration && !$0.value.isEmpty && !$0.isComplete }
     }
 
     var body: some View {
@@ -248,13 +252,14 @@ struct SmartPlaylistEditorSheet: View {
             var value = rule.value.trimmingCharacters(in: .whitespacesAndNewlines)
             // Duration is edited as H:MM:SS but persisted (and compared) as seconds.
             if rule.field.valueKind == .duration, let seconds = SmartPlaylistDuration.seconds(from: value) {
-                value = String(Int(seconds))
+                value = String(seconds)
             }
             return SmartPlaylistCriteria.Rule(field: rule.field.rawValue, condition: rule.condition, value: value)
         }
     }
 
     private func save() {
+        guard canSave else { return }
         let validRules = buildValidRules()
         guard !validRules.isEmpty else { return }
 
@@ -290,6 +295,7 @@ struct SmartPlaylistEditorSheet: View {
     /// Footer text: nil when there are no complete rules to count, a placeholder while the
     /// debounced query is in flight, otherwise "Matches N songs".
     private var matchSummary: String? {
+        if hasInvalidDuration { return String(appLocalized: "Enter a valid duration in H:MM:SS, M:SS or seconds.") }
         guard rules.contains(where: { $0.isComplete }) else { return nil }
         guard let count = matchCount else { return String(appLocalized: "Checking matches…") }
         return String(appLocalized: "Matches \(HelperUtils.songCount(count))")
@@ -297,6 +303,7 @@ struct SmartPlaylistEditorSheet: View {
 
     private func scheduleMatchCount() {
         countTask?.cancel()
+        guard !hasInvalidDuration else { return }
 
         let validRules = buildValidRules()
         guard !validRules.isEmpty else {

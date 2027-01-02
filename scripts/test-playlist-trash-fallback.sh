@@ -52,7 +52,16 @@ sed -n '/^struct PlaylistFileBacking:/,/^}/p' Models/Core/Playlist.swift >> "$tm
 cat > "$tmpdir/main.swift" <<'SWIFT'
 import Foundation
 
-final class FailingTrashFileManager: FileManager {
+class TestFileManager: FileManager {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    override func url(for directory: FileManager.SearchPathDirectory, in domain: FileManager.SearchPathDomainMask,
+                      appropriateFor url: URL?, create shouldCreate: Bool) throws -> URL {
+        precondition(directory == .trashDirectory)
+        return root.appendingPathComponent("trash")
+    }
+}
+
+final class FailingTrashFileManager: TestFileManager {
     override func trashItem(
         at url: URL,
         resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?
@@ -61,7 +70,7 @@ final class FailingTrashFileManager: FileManager {
     }
 }
 
-final class NilResultTrashFileManager: FileManager {
+final class NilResultTrashFileManager: TestFileManager {
     override func trashItem(
         at url: URL,
         resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?
@@ -71,16 +80,16 @@ final class NilResultTrashFileManager: FileManager {
 }
 
 func assertPlaylistDeleteFallsBack(
-    fileManager: FileManager,
+    fileManager: TestFileManager,
     playlistName: String,
     line: UInt = #line
 ) throws {
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("rabbit-playlist-trash-\(UUID().uuidString)", isDirectory: true)
-    let playlistDirectory = root.appendingPathComponent("playlists", isDirectory: true)
-    let playlistURL = playlistDirectory.appendingPathComponent(playlistName).appendingPathExtension("m3u")
-    try FileManager.default.createDirectory(at: playlistDirectory, withIntermediateDirectories: true)
-    try "#EXTM3U\n".write(to: playlistURL, atomically: true, encoding: .utf8)
+    let root = fileManager.root
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PlaylistFileStore(fileManager: fileManager)
+    let created = try store.createPlaylist(named: "Created", tracks: [], in: Folder(url: root))
+    let playlist = try store.rename(created, to: playlistName)
+    let playlistURL = playlist.fileBacking!.fileURL
 
     let trashDirectory = try fileManager.url(
         for: .trashDirectory,
@@ -93,19 +102,6 @@ func assertPlaylistDeleteFallsBack(
         trashDirectory: trashDirectory,
         fileManager: fileManager
     )
-    try? FileManager.default.removeItem(at: fallbackURL)
-    defer {
-        try? FileManager.default.removeItem(at: root)
-        try? FileManager.default.removeItem(at: fallbackURL)
-    }
-
-    let playlist = Playlist(
-        name: playlistName,
-        tracks: [],
-        fileBacking: PlaylistFileBacking(musicFolderURL: root, fileURL: playlistURL)
-    )
-    let store = PlaylistFileStore(fileManager: fileManager)
-
     try store.delete(playlist)
 
     if FileManager.default.fileExists(atPath: playlistURL.path) {
@@ -119,6 +115,46 @@ func assertPlaylistDeleteFallsBack(
     }
 }
 
+final class NoTrashFileManager: TestFileManager {
+    override func trashItem(at url: URL, resultingItemURL: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
+        fatalError("A stale playlist must never reach trashItem")
+    }
+}
+
+func assertStaleDeletionRejected() async throws {
+    let manager = NoTrashFileManager()
+    let store = PlaylistFileStore(fileManager: manager)
+    let folder = Folder(url: manager.root)
+    defer { try? manager.removeItem(at: manager.root) }
+    for scenario in 0..<4 {
+        let created = try store.createPlaylist(named: "Mix", tracks: [], in: folder)
+        let url = created.fileBacking!.fileURL
+        let loaded = await store.loadPlaylists(from: [folder], databaseManager: DatabaseManager())
+        let playlist = loaded.playlists.first!
+        switch scenario {
+        case 0:
+            try "edited\n".write(to: url, atomically: false, encoding: .utf8)
+        case 1:
+            try playlist.fileBacking!.sourceContent!.write(to: url, atomically: true, encoding: .utf8)
+        case 2:
+            try manager.removeItem(at: url)
+            try manager.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data().write(to: url.appendingPathComponent("keep-me"))
+        default:
+            let original = url.appendingPathExtension("original")
+            try manager.moveItem(at: url, to: original)
+            try manager.createSymbolicLink(at: url, withDestinationURL: original)
+        }
+        do {
+            try store.delete(playlist)
+            fatalError("Stale deletion succeeded")
+        } catch PlaylistFileStoreError.fileChanged { }
+        precondition(manager.fileExists(atPath: url.path))
+        try manager.removeItem(at: url)
+    }
+}
+
+try await assertStaleDeletionRejected()
 try assertPlaylistDeleteFallsBack(fileManager: FailingTrashFileManager(), playlistName: "failing-trash-\(UUID().uuidString)")
 try assertPlaylistDeleteFallsBack(fileManager: NilResultTrashFileManager(), playlistName: "nil-trash-\(UUID().uuidString)")
 

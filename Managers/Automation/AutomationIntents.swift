@@ -200,7 +200,7 @@ struct PlayArtistIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.play(filterType: .artists, value: artist.name)
+        try await AutomationManager.shared.play(filterType: .artists, value: artist.name)
         return .result()
     }
 }
@@ -215,7 +215,7 @@ struct PlayAlbumIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.playAlbum(name: album.name, albumId: album.albumId)
+        try await AutomationManager.shared.playAlbum(name: album.name, albumId: album.albumId)
         return .result()
     }
 }
@@ -230,7 +230,7 @@ struct PlayAlbumArtistIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.play(filterType: .albumArtists, value: albumArtist.name)
+        try await AutomationManager.shared.play(filterType: .albumArtists, value: albumArtist.name)
         return .result()
     }
 }
@@ -245,7 +245,7 @@ struct PlayComposerIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.play(filterType: .composers, value: composer.name)
+        try await AutomationManager.shared.play(filterType: .composers, value: composer.name)
         return .result()
     }
 }
@@ -260,7 +260,7 @@ struct PlayGenreIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.play(filterType: .genres, value: genre.name)
+        try await AutomationManager.shared.play(filterType: .genres, value: genre.name)
         return .result()
     }
 }
@@ -275,7 +275,7 @@ struct PlayDecadeIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.play(filterType: .decades, value: decade.name)
+        try await AutomationManager.shared.play(filterType: .decades, value: decade.name)
         return .result()
     }
 }
@@ -290,7 +290,7 @@ struct PlayYearIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.play(filterType: .years, value: year.name)
+        try await AutomationManager.shared.play(filterType: .years, value: year.name)
         return .result()
     }
 }
@@ -322,7 +322,7 @@ struct AddAlbumToQueueIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.enqueueAlbum(name: album.name, albumId: album.albumId, playNext: false)
+        try await AutomationManager.shared.enqueueAlbum(name: album.name, albumId: album.albumId, playNext: false)
         return .result()
     }
 }
@@ -337,7 +337,7 @@ struct PlayAlbumNextIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AutomationManager.shared.enqueueAlbum(name: album.name, albumId: album.albumId, playNext: true)
+        try await AutomationManager.shared.enqueueAlbum(name: album.name, albumId: album.albumId, playNext: true)
         return .result()
     }
 }

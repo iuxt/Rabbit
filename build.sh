@@ -261,18 +261,22 @@ install_command() {
     if [ "$USE_SUDO" = true ]; then sudo "$@"; else "$@"; fi
 }
 STAGE_DIR="$(install_command mktemp -d "$INSTALL_DIR/.Rabbit-install.XXXXXX")"
+BACKUP_PENDING=false
 REPLACE_PENDING=false
 cleanup_install() {
     local status=$?
-    if [ "$REPLACE_PENDING" = true ] && [ -e "$TARGET_APP" ]; then
+    if [ "$REPLACE_PENDING" = true ] && install_command test -e "$TARGET_APP"; then
         if ! install_command mv "$TARGET_APP" "$STAGE_DIR/failed.app"; then
             printf 'Could not roll back the new app. Recovery files are in %s\n' "$STAGE_DIR" >&2
             return 1
         fi
     fi
-    if [ -d "$STAGE_DIR/previous.app" ] && [ ! -e "$TARGET_APP" ]; then
-        if ! install_command mv "$STAGE_DIR/previous.app" "$TARGET_APP"; then
-            printf 'Could not restore the previous app; it is preserved at %s/previous.app\n' "$STAGE_DIR" >&2
+    if [ "$BACKUP_PENDING" = true ]; then
+        # A sudo-created stage is private to root. Never infer that a backup
+        # is absent from an unprivileged test, or delete it on a failed restore.
+        if ! install_command test ! -e "$TARGET_APP" ||
+            ! install_command mv "$STAGE_DIR/previous.app" "$TARGET_APP"; then
+            printf 'Could not confirm rollback. Check %s and %s/previous.app\n' "$TARGET_APP" "$STAGE_DIR" >&2
             return 1
         fi
     fi
@@ -313,13 +317,15 @@ if pgrep -x "$APP_NAME" >/dev/null; then
 fi
 
 if [ -d "$TARGET_APP" ]; then
+    # Arm rollback before mv so an interrupt immediately after it is safe.
+    BACKUP_PENDING=true
     install_command mv "$TARGET_APP" "$STAGE_DIR/previous.app"
 fi
 REPLACE_PENDING=true
 install_command mv "$STAGE_DIR/$APP_NAME.app" "$TARGET_APP"
 install_command xattr -rsd com.apple.quarantine "$TARGET_APP" ||
     fail "Could not remove the quarantine attribute from $TARGET_APP"
-REPLACE_PENDING=false
+REPLACE_PENDING=false BACKUP_PENDING=false
 printf 'Installed: %s\n' "$TARGET_APP"
 open "$TARGET_APP" || fail "App installed, but could not launch $TARGET_APP"
 printf 'Started: %s\n' "$TARGET_APP"

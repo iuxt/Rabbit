@@ -9,6 +9,7 @@ import Foundation
 import AppKit
 
 extension LibraryManager {
+    @MainActor
     func addFolder() {
         let openPanel = NSOpenPanel()
         openPanel.canChooseFiles = false
@@ -25,28 +26,22 @@ extension LibraryManager {
         openPanel.beginSheetModal(for: keyWindow) { [weak self] response in
             guard let self = self, response == .OK else { return }
 
-            var urlsToAdd: [URL] = []
-            var bookmarkDataMap: [URL: Data] = [:]
-
-            for url in openPanel.urls {
-                // Create security bookmark
-                do {
-                    let bookmarkData = try url.bookmarkData(
-                        options: [.withSecurityScope],
-                        includingResourceValuesForKeys: nil,
-                        relativeTo: nil
-                    )
-                    urlsToAdd.append(url)
-                    bookmarkDataMap[url] = bookmarkData
-                    Logger.info("Created bookmark for folder - \(url.lastPathComponent) at \(url.path)")
-                } catch {
-                    Logger.error("Failed to create security bookmark for \(url.path): \(error)")
-                }
-            }
-
-            // Add folders to database with their bookmarks
-            if !urlsToAdd.isEmpty {
-                self.databaseManager.addFolders(urlsToAdd, bookmarkDataMap: bookmarkDataMap) { result in
+            let urls = openPanel.urls
+            Task {
+                let bookmarks = await Task.detached(priority: .userInitiated) {
+                    var data: [URL: Data] = [:]
+                    for url in urls {
+                        do {
+                            data[url] = try url.bookmarkData(options: [.withSecurityScope],
+                                                             includingResourceValuesForKeys: nil, relativeTo: nil)
+                        } catch {
+                            Logger.error("Failed to create security bookmark for \(url.path): \(error)")
+                        }
+                    }
+                    return data
+                }.value
+                guard !bookmarks.isEmpty else { return }
+                self.databaseManager.addFolders(urls.filter { bookmarks[$0] != nil }, bookmarkDataMap: bookmarks) { result in
                     switch result {
                     case .success(let dbFolders):
                         Logger.info("Successfully added \(dbFolders.count) folders to database")
@@ -60,6 +55,7 @@ extension LibraryManager {
         }
     }
 
+    @MainActor
     func removeFolder(_ folder: Folder) {
         Logger.info("Removing folder: \(folder.name)")
         
@@ -93,13 +89,9 @@ extension LibraryManager {
     }
 
     func refreshFolder(_ folder: Folder, hardRefresh: Bool = false) {
-        guard folderLocationsReady else {
-            loadMusicLibrary()
-            return
-        }
-        // First, ensure we have a valid bookmark
         Task { [weak self] in
-            guard let self = self else { return }
+            guard let self, let folders = await self.foldersForRefresh(),
+                  let folder = folders.first(where: { $0.id == folder.id }) else { return }
 
             // Every successful start must be paired with a stop; track whether we took a ref.
             let startedAccess = folder.bookmarkData != nil
@@ -144,9 +136,11 @@ extension LibraryManager {
                 case .success:
                     Logger.info("Successfully refreshed folder \(folder.name)")
                     // Reload the library to reflect changes
-                    self.refreshLibraryCategories()
-                    self.loadMusicLibrary()
-                    self.refreshDiscoverTracks()
+                    MainActor.assumeIsolated {
+                        self.refreshLibraryCategories()
+                        self.loadMusicLibrary()
+                        self.refreshDiscoverTracks()
+                    }
                 case .failure(let error):
                     Logger.error("Failed to refresh folder \(folder.name): \(error)")
                 }
@@ -185,10 +179,6 @@ extension LibraryManager {
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
-
-            // Update the folder with new bookmark
-            var updatedFolder = folder
-            updatedFolder.bookmarkData = newBookmarkData
 
             guard let folderId = folder.id else {
                 Logger.error("Failed to refresh bookmark for \(folder.name): folder has no database ID")

@@ -2,6 +2,46 @@
   "sourceLanguage": "en",
   "strings": {
     "": {},
+    "This lyric file contains an invalid or out-of-range timestamp.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌词文件包含无效或超出范围的时间戳。"
+          }
+        }
+      }
+    },
+    "The library has changed. Select the track again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资料库已更改，请重新选择曲目。"
+          }
+        }
+      }
+    },
+    "Timed out waiting for the music library. Please try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待音乐资料库超时，请重试。"
+          }
+        }
+      }
+    },
+    "Enter a valid duration in H:MM:SS, M:SS or seconds.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请按“时:分:秒”、“分:秒”或秒数输入有效时长。"
+          }
+        }
+      }
+    },
     "Missing database table “%@”": {
       "localizations": {
         "zh-Hans": {

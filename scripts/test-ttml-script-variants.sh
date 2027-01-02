@@ -128,6 +128,17 @@ let empty = String(data: regionFixture("en-US"), encoding: .utf8)!.replacingOccu
 precondition(TTMLLyricsParser.parse(Data(empty.utf8)).availableLanguages.map(\.id) == ["zh-hant"],
              "Empty replacement tracks must not be offered")
 print("File-language discovery and explicit switching OK")
+func duetSides(_ agents: String) -> [LyricDuetSide?] {
+    let document = """
+    <tt><head><metadata>\(agents)</metadata></head>
+    <body><p agent="v1" begin="1s">A</p><p agent="v2" begin="2s">B</p></body></tt>
+    """
+    return TTMLLyricsParser.parse(Data(document.utf8)).lines.map(\.duetSide)
+}
+precondition(duetSides(#"<agent id="v2"/><agent id="v2"/><agent id="v1"/>"#) == [.right, .left])
+precondition(duetSides(#"<agent id="v2"/><agent id="v2"/>"#) == [.right, .left])
+precondition(duetSides("") == [.left, .right])
+precondition(duetSides(#"<agent id="v2" type="group"/><agent id="v1"/>"#) == [nil, nil])
 print("All TTML script variant tests passed")
 SWIFT
 

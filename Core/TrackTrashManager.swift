@@ -111,6 +111,7 @@ enum TrackTrashManager {
         var libraryRemoved: Bool
         var libraryError: Error?
         let fileMissing: Bool
+        var preventedReason: String?
     }
 
     @MainActor
@@ -120,6 +121,14 @@ enum TrackTrashManager {
         deferLibraryRemoval: Bool = false
     ) async -> TrashMoveResult {
         let libraryManager = coordinator.libraryManager
+        let database = libraryManager.databaseManager
+        guard !database.isScanning else {
+            return TrashMoveResult(
+                track: track, audioMoved: false, audioError: nil,
+                failedSidecars: [], libraryRemoved: false, libraryError: nil, fileMissing: false,
+                preventedReason: String(appLocalized: "Scanning your music library...")
+            )
+        }
         let audioURL = track.url
         let folders = libraryManager.folders
         // Each move yields to the UI. Playback may change even when this was
@@ -127,8 +136,20 @@ enum TrackTrashManager {
         let snapshot = coordinator.playbackManager.prepareCurrentTrackForTrashMove(track)
 
         let files = await Task.detached(priority: .utility) {
-            moveTrackFilesToTrash(audioURL: audioURL, folders: folders, deferSidecars: deferLibraryRemoval)
+            moveTrackFilesToTrash(audioURL: audioURL, folders: folders, deferSidecars: deferLibraryRemoval) {
+                guard let id = track.trackId, track.cueSegment == nil else { return false }
+                return try database.canTrashAudioFile(trackId: id, path: audioURL.path)
+            }
         }.value
+        if files.staleTrack {
+            coordinator.playlistManager.discardStaleTrack(track)
+            coordinator.playbackManager.restoreCurrentTrackAfterFailedTrashMove(snapshot)
+            return TrashMoveResult(
+                track: track, audioMoved: false, audioError: nil,
+                failedSidecars: [], libraryRemoved: false, libraryError: nil, fileMissing: false,
+                preventedReason: String(appLocalized: "The library has changed. Select the track again.")
+            )
+        }
         guard files.audioMoved else {
             coordinator.playbackManager.restoreCurrentTrackAfterFailedTrashMove(snapshot)
             return TrashMoveResult(
@@ -175,6 +196,7 @@ enum TrackTrashManager {
 
     private struct TrashFileMoveResult: Sendable {
         var audioMoved = false
+        var staleTrack = false
         var audioError: Error?
         var failedSidecars: [URL] = []
         var fileMissing = false
@@ -183,7 +205,7 @@ enum TrackTrashManager {
     /// Runs off the main actor, including bookmark resolution, enumeration, and
     /// the potentially slow cross-volume move into the local Trash fallback.
     private static func moveTrackFilesToTrash(
-        audioURL: URL, folders: [Folder], deferSidecars: Bool
+        audioURL: URL, folders: [Folder], deferSidecars: Bool, validate: () throws -> Bool
     ) -> TrashFileMoveResult {
         let fileManager = FileManager.default
         let accessURL = libraryFolderAccessURL(containing: audioURL, folders: folders)
@@ -191,12 +213,12 @@ enum TrackTrashManager {
         defer {
             if didStartAccess { accessURL?.stopAccessingSecurityScopedResource() }
         }
-        guard fileManager.fileExists(atPath: audioURL.path) else {
-            return TrashFileMoveResult(fileMissing: true)
-        }
-        let sidecars = deferSidecars ? [] : TrackTrashSidecars.sidecarURLs(forAudioURL: audioURL)
+        let exists = fileManager.fileExists(atPath: audioURL.path)
+        let sidecars = deferSidecars || !exists ? [] : TrackTrashSidecars.sidecarURLs(forAudioURL: audioURL)
         var result = TrashFileMoveResult()
         do {
+            guard try validate() else { return TrashFileMoveResult(staleTrack: true) }
+            guard exists else { return TrashFileMoveResult(fileMissing: true) }
             try moveItemToTrash(audioURL, fileManager: fileManager)
             result.audioMoved = true
         } catch {
@@ -252,6 +274,10 @@ enum TrackTrashManager {
     private static func notifySingleResult(_ result: TrashMoveResult) {
         let track = result.track
 
+        if let reason = result.preventedReason {
+            notify(.warning, reason)
+            return
+        }
         if result.fileMissing {
             notify(.error, String(appLocalized: "The file no longer exists"))
             return

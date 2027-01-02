@@ -337,6 +337,37 @@ func expect(_ test: @autoclosure () throws -> Bool) rethrows {
             try expect(db.columns(in: "tracks").contains { $0.name == "duplicate_key" })
         }
         print("Library pool: migration, index plans, batch path matching, WAL snapshots and reset passed")
+
+        let legacy = try DatabaseManager.makePool(path: path + ".v22")
+        try DatabaseMigrator.setupMigrator().migrate(legacy, upTo: "v22_library_integrity")
+        try await legacy.write { db in
+            try db.execute(sql: """
+                DROP INDEX IF EXISTS idx_tracks_cue_source;
+                INSERT INTO folders(id,name,path,date_added,date_updated,shasum_hash)
+                    VALUES (1,'Split','/split',0,0,'old'), (2,'Other','/other',0,0,'keep'), (3,'Retry','/retry',0,0,NULL);
+                INSERT INTO albums(id,title,normalized_title,created_at,updated_at)
+                    VALUES (1,'Mix','mix',0,0), (2,'Mix','mix',0,0);
+                INSERT INTO tracks(folder_id,path,filename,artist,album,album_artist,album_id,date_added,cue_segment)
+                    VALUES (1,'/split/mix.cue#track-1','mix','Alice','Mix','Unknown Artist',1,0,'{"sheetPath":"/split/mix.cue","sourcePath":"/split/song.flac"}'),
+                           (1,'/split/mix.cue#track-2','mix','Bob','Mix','Unknown Artist',2,0,'{"sheetPath":"/split/mix.cue","sourcePath":"/split/song.flac"}'),
+                           (2,'/other/unreadable','damaged','Other','Other',NULL,NULL,0,'malformed');
+                """)
+        }
+        try DatabaseMigrator.migrate(legacy)
+        let migrated = DatabaseManager(dbQueue: legacy)
+        try await legacy.write { db in
+            try expect(structure(db) == upgraded)
+            try expect(String.fetchAll(db,sql:"SELECT COALESCE(shasum_hash,'retry') FROM folders ORDER BY id") == ["","keep","retry"])
+            let plan = try Row.fetchAll(db, sql: """
+                EXPLAIN QUERY PLAN SELECT 1 FROM tracks WHERE cue_segment IS NOT NULL
+                AND json_valid(cue_segment) AND json_extract(cue_segment, '$.sourcePath') = '/split/song.flac'
+                """).map { $0["detail"] as String }.joined()
+            precondition(plan.contains("idx_tracks_cue_source"),plan)
+            try db.execute(sql: "UPDATE tracks SET album_artist='Various Artists', album_id=1 WHERE folder_id=1")
+            try migrated.repairAlbumIdentities(in: db)
+            try expect(Int.fetchOne(db,sql:"SELECT COUNT(DISTINCT album_id) FROM tracks WHERE folder_id=1") == 1)
+        }
+        print("CUE migration, incremental retry selection, indexed source lookup and background album repair passed")
     }
 }
 SWIFT

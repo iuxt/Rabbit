@@ -4,27 +4,37 @@ import SwiftUI
 /// library or clear the playback snapshot as if it were an empty library.
 @MainActor
 final class LibraryStartup: ObservableObject {
+    static let shared = LibraryStartup()
+
     @Published private(set) var coordinator: AppCoordinator?
     @Published private(set) var failure: String?
-    private var opening = false
+    private var opening: Task<AppCoordinator, Error>?
 
-    init() { open() }
+    private init() { open() }
+
+    /// An intent can run before SwiftUI has mounted the first window.
+    /// Join that same open attempt, including its failure and explicit retries.
+    func readyCoordinator() async throws -> AppCoordinator {
+        guard let opening else { throw CocoaError(.fileReadUnknown) }
+        return try await opening.value
+    }
 
     func open() {
-        guard !opening, coordinator == nil else { return }
-        opening = true
+        guard opening == nil || failure != nil else { return }
         failure = nil
-        Task {
-            defer { opening = false }
+        opening = Task {
             do {
                 let (database, folders) = try await Task.detached(priority: .userInitiated) {
                     let database = try DatabaseManager()
                     return (database, try database.readFolders())
                 }.value
-                coordinator = AppCoordinator(databaseManager: database, initialFolders: folders)
+                let opened = AppCoordinator(databaseManager: database, initialFolders: folders)
+                coordinator = opened
+                return opened
             } catch {
                 Logger.critical("Failed to open library: \(error)")
                 failure = error.localizedDescription
+                throw error
             }
         }
     }

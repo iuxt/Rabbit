@@ -35,8 +35,11 @@ extension PlaylistManager {
     /// Create a new playlist with an optional set of tracks and navigate to it. Shared by
     /// both creation flows (the name-only dialog and the unified editor) so they stay in sync.
     @discardableResult
-    func createRegularPlaylist(name: String, tracks: [Track] = []) async -> Playlist? {
+    func createRegularPlaylist(name: String, tracks: [Track] = [], preserveOrder: Bool = false) async -> Playlist? {
         guard let newPlaylist = await createPlaylist(name: name, tracks: tracks) else { return nil }
+        if preserveOrder {
+            PlaylistSortManager.shared.setSortField(.custom, for: newPlaylist.id)
+        }
 
         NotificationCenter.default.post(
             name: .navigateToPlaylists,
@@ -116,9 +119,14 @@ extension PlaylistManager {
             defer { releaseFileAccess() }
             guard let current = playlists.first(where: { $0.id == playlist.id }) else { return }
             do {
+                // The playlist ID can survive a replacement while this request waits.
+                guard current.fileBacking?.fileURL == playlist.fileBacking?.fileURL,
+                      current.fileBacking?.fileIdentity == playlist.fileBacking?.fileIdentity else {
+                    throw PlaylistFileStoreError.fileChanged
+                }
                 invalidateFilePlaylistLoad()
                 try await Task.detached(priority: .userInitiated) { [playlistFileStore] in
-                    try playlistFileStore.delete(current)
+                    try playlistFileStore.delete(playlist)
                 }.value
                 playlists.removeAll { $0.id == current.id }
                 await handlePlaylistDeletionForPinnedItems(current.id)
@@ -194,7 +202,9 @@ extension PlaylistManager {
         defer { releaseFileAccess() }
         guard let current = playlists.first(where: { $0.id == original.id }),
               let backing = current.fileBacking, let previous = original.fileBacking,
-              backing.fileURL == previous.fileURL, backing.sourceContent == previous.sourceContent else {
+              backing.fileURL == previous.fileURL, backing.fileIdentity == previous.fileIdentity,
+              backing.sourceContent == previous.sourceContent,
+              current.tracks.elementsEqual(original.tracks, by: { $0.trackId == $1.trackId }) else {
             NotificationManager.shared.addMessage(.error, PlaylistFileStoreError.fileChanged.localizedDescription)
             return false
         }

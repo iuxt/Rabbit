@@ -43,7 +43,8 @@ extension String {
  var nilIfEmpty:String? {isEmpty ? nil : self}
  init(appLocalized value:String) {self=value}
 }
-enum Logger {static func info(_ s:String){};static func error(_ s:String){}}
+enum Logger {static func info(_ s:String){};static func error(_ s:String){};static func warning(_ s:String){}}
+enum ArtistParser {static func parse(_ value:String)->[String] {[value]}}
 enum DatabaseError:Error {case invalidTrackId;case scanFailed(String)}
 @MainActor final class NotificationManager {
  static let shared=NotificationManager()
@@ -63,8 +64,12 @@ class DatabaseManager {
  var completedScans=0
  init(_ queue:DatabaseQueue) {dbQueue=queue}
  func updateFolderMetadata(_ id:Int64,precomputedHash:String?) async throws {completedScans+=1}
+ var albumIDs=[String:Int64]()
  func processTrackAlbum(_ track:inout FullTrack,in db:Database,cache:ScanLookupCache?) throws {
-  if track.album != "Unknown Album" {track.albumId=1}
+  guard track.album != "Unknown Album" else {return}
+  let key=track.album + "|" + (Self.primaryArtist(for:track) ?? "")
+  if albumIDs[key]==nil {albumIDs[key]=Int64(albumIDs.count+1)}
+  track.albumId=albumIDs[key]
  }
  func processTrackArtists(_ track:FullTrack,in db:Database,cache:ScanLookupCache?) throws {
   try db.execute(sql:"INSERT INTO track_artists(track_id) VALUES (?)",arguments:[track.trackId])
@@ -74,6 +79,7 @@ class DatabaseManager {
  var rebuilt = Set<Int64>()
  func refreshScannedAlbumMetadata(in db:Database,cache:ScanLookupCache) throws {rebuilt=cache.affectedAlbumIDs}
 '''
+s+=method('Managers/Database/DMNormalization.swift','    static func primaryArtist(')
 s+=method('Managers/Database/DMNormalization.swift','    func processTrackGenres(')
 s+=method('Managers/Database/DMNormalization.swift','    private func findOrCreateGenre(')
 s+=method('Managers/Database/DMMetadata.swift','    func applyMetadataToTrack(')
@@ -84,6 +90,14 @@ s+=method('Managers/Database/DMTrackProcessing.swift','    private func saveScan
 s+=method('Managers/Database/DMTrackProcessing.swift','    private func processFile(').replace('private ', '', 1)
 s+=method('Managers/Database/DMFolders.swift','    private func finalizeScan(').replace('private ', '', 1)
 s+=method('Managers/Database/DMFolders.swift','    private func invalidateFolderScanHash(')
+# Exercise the production reconciliation boundary, including its retry path.
+scan=Path('Managers/Database/DMFolders.swift').read_text()
+s+='''
+ func scanCue(_ sheet:URL, audio:URL, folderId:Int64) async throws {
+  struct Enumeration { let cueFiles:[URL] }
+  let enumeration=Enumeration(cueFiles:[sheet])
+  let musicFiles=[audio]
+''' + scan[scan.index('        let existingFullTracksByPath:'):scan.index('        let claimedPaths = Set(cueTracks')] + ' }\n'
 (out/'Support.swift').write_text(s+'}\n'+method('Managers/Database/DatabaseManager.swift','extension Array where Element: Hashable'))
 PY
 cat > "$test_dir/Main.swift" <<'SWIFT'
@@ -221,11 +235,66 @@ import GRDB
    precondition(genres==["Old","Pop"] && after.shasumHash==nil && db.completedScans==1)
   }
   print("Scan writes: failed inserts and updates roll back independently, preserve links and invalidate hash")
+
+  // The menu still points to the whole file when a CUE first claims it.
+  let sheet=folderURL.appendingPathComponent("Album.cue")
+  try """
+  TITLE "Album"
+  FILE "scan-test.flac" WAVE
+    TRACK 01 AUDIO
+      PERFORMER "Alice"
+      INDEX 01 00:00:00
+    TRACK 02 AUDIO
+      PERFORMER "Bob"
+      INDEX 01 01:00:00
+  """.write(to:sheet,atomically:true,encoding:.utf8)
+  func canTrash(_ id:Int64, _ file:URL) throws -> Bool {
+   try db.canTrashAudioFile(trackId:id,path:file.path)
+  }
+  let valid=try canTrash(1,url)
+  let moved=try canTrash(1,good.url)
+  let stale=try canTrash(99,url)
+  precondition(valid && !moved && !stale)
+  MetadataEngine.result=fresh
+  try await db.scanCue(sheet,audio:url,folderId:1)
+  let claimed=try canTrash(1,url)
+  precondition(!claimed,"The still-present whole-file row must not allow trashing a CUE source")
+  let ids=try await queue.write { sql in
+   let tracks=try FullTrack.fetchAll(sql,sql:"SELECT * FROM tracks WHERE cue_segment IS NOT NULL ORDER BY id")
+   precondition(tracks.map(\.artist)==["Alice","Bob"] && Set(tracks.compactMap(\.albumId)).count==1)
+   precondition(tracks.allSatisfy {DatabaseManager.primaryArtist(for:$0)=="Various Artists"})
+   try sql.execute(sql:"""
+    DELETE FROM tracks WHERE id=1;
+    CREATE TABLE playlist_tracks(track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE);
+    INSERT INTO playlist_tracks SELECT id FROM tracks WHERE cue_segment IS NOT NULL;
+    UPDATE tracks SET play_count=17,last_played_date=3000 WHERE cue_segment IS NOT NULL;
+    UPDATE folders SET shasum_hash='cached';
+    """)
+   return tracks.compactMap(\.trackId)
+  }
+  let replaced=try canTrash(1,url)
+  precondition(!replaced)
+  MetadataEngine.result.duration=0
+  do {
+   try await db.scanCue(sheet,audio:url,folderId:1)
+   preconditionFailure("Missing duration must abort before whole-file reconciliation")
+  } catch DatabaseError.scanFailed { }
+  let retry=try await queue.read { try Folder.fetchOne($0,key:1)! }
+  precondition(retry.shasumHash==nil)
+  MetadataEngine.result=fresh
+  try await db.scanCue(sheet,audio:url,folderId:1)
+  try await queue.read { sql in
+   let tracks=try FullTrack.fetchAll(sql,sql:"SELECT * FROM tracks WHERE cue_segment IS NOT NULL ORDER BY id")
+   let frozen=try Int64.fetchAll(sql,sql:"SELECT track_id FROM playlist_tracks ORDER BY track_id")
+   precondition(tracks.compactMap(\.trackId)==ids && frozen==ids && Set(tracks.compactMap(\.albumId)).count==1)
+   precondition(tracks.allSatisfy {$0.playCount==17 && $0.lastPlayedDate==Date(timeIntervalSince1970:3000)})
+  }
+  print("CUE trash guard, missing duration retry, history, frozen snapshot and album grouping passed")
  }
 }
 SWIFT
 swiftc -parse-as-library -I "$products" -I "$sqlite_module" \
  "$test_dir/FullTrack.swift" "$test_dir/Folder.swift" "$test_dir/Support.swift" "$test_dir/Main.swift" \
- Core/Cue/CueSheet.swift Models/Core/ExtendedMetadata.swift Core/FilenameStem.swift \
+ Core/Cue/CueSheet.swift Managers/Database/DMCueTracks.swift Models/Core/ExtendedMetadata.swift Core/FilenameStem.swift \
  "$products/GRDB.o" -lsqlite3 -o "$test_dir/test"
 "$test_dir/test" "$test_dir"

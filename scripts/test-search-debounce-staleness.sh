@@ -32,6 +32,10 @@ with Path(sys.argv[1]).open('a') as output:
     output.write('extension FilterHarness {\n' + '\n'.join(method(editor, signature).replace('private var', 'var') for signature in members) + '\n}\n')
 
 view = Path('Views/Library/LibraryView.swift').read_text()
+with Path(sys.argv[1]).open('a') as output:
+    output.write('extension LibraryViewHarness {\n' +
+                 method('Views/Library/LibraryView.swift', 'private func updateFilteredTracks()') + '\n}\n')
+assert 'displayedFilter != item' in view and '|| cachedFilteredTracks.isEmpty' not in view
 sidebar = Path('Views/Library/LibrarySidebarView.swift').read_text()
 table = Path('Views/Components/TrackViews/TrackTableView.swift').read_text()
 content = Path('Views/Main/ContentView.swift').read_text()
@@ -77,7 +81,10 @@ struct Track: Sendable {
     var gate: Gate? = nil
     var title: String { gate?.wait(); return String(id) }
 }
-enum TimeConstants { static let searchDebounceDuration: UInt64 = 20_000_000 }
+enum TimeConstants {
+    static let searchDebounceDuration: UInt64 = 20_000_000
+    static let oneHundredMilliseconds: UInt64 = 100_000_000
+}
 enum LibrarySearch {
     static func isSearchableQuery(_ query: String) -> Bool { query.count >= 2 }
 }
@@ -107,6 +114,24 @@ final class DatabaseManager: @unchecked Sendable {
     var globalSearchText = "" { didSet { updateSearchResults() } }
     var searchResults: [Track] = []
     var isSearching = false
+    nonisolated func getTracksBy(filterType: String, value: String, albumId: Int64?) -> [Track] {
+        databaseManager.searchTracksUsingFTS(value)
+    }
+}
+struct LibraryFilter: Equatable {
+    let name: String
+    let isAllItem = false
+    let albumId: Int64? = nil
+    func matches(_ track: Track) -> Bool { true }
+}
+@MainActor final class LibraryViewHarness {
+    let libraryManager = LibraryManager()
+    var filterUpdateTask: Task<Void, Never>?
+    var lastFilterUpdateAt: Date = .distantPast
+    var selectedFilterType = "artists"
+    var selectedFilterItem: LibraryFilter?
+    var displayedFilter: LibraryFilter?
+    var cachedFilteredTracks: [Track] = []
 }
 @MainActor final class FilterHarness {
     let libraryManager = LibraryManager()
@@ -138,6 +163,30 @@ struct TitleSortContext {
         fatalError("Worker did not start")
     }
     @MainActor static func main() async {
+        let view = LibraryViewHarness()
+        let first = LibraryFilter(name: "A"), second = LibraryFilter(name: "B")
+        let filterDB = view.libraryManager.databaseManager
+        filterDB.prepare("A", id: 1)
+        view.selectedFilterItem = first
+        view.updateFilteredTracks()
+        await view.filterUpdateTask?.value
+        expect(view.displayedFilter == first && view.cachedFilteredTracks.first?.id == 1, "First artist missing")
+        let filterGate = Gate()
+        filterDB.prepare("B", id: 2, gate: filterGate)
+        view.selectedFilterItem = second
+        view.updateFilteredTracks()
+        let delayed = view.filterUpdateTask!
+        await waitFor(filterGate)
+        delayed.cancel()
+        view.displayedFilter = nil
+        filterDB.prepare("B", id: 3)
+        view.updateFilteredTracks()
+        await view.filterUpdateTask?.value
+        filterGate.release()
+        await delayed.value
+        expect(view.displayedFilter == second && view.cachedFilteredTracks.first?.id == 3,
+               "Returning to a tab must reject stale rows even when the prior cache was nonempty")
+
         let manager = LibraryManager()
         let db = manager.databaseManager
         let editor = FilterHarness()

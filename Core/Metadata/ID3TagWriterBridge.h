@@ -15,12 +15,15 @@ typedef enum PTID3ContainerKind {
     PTID3ContainerKindAIFF = 3,
     PTID3ContainerKindTrueAudio = 4,
     PTID3ContainerKindUnsafeID3Carrier = 5,
-    PTID3ContainerKindNativeMetadata = 6,
+    PTID3ContainerKindMP4 = 6,
     PTID3ContainerKindFLAC = 7,
     PTID3ContainerKindVorbis = 8,
     PTID3ContainerKindOggFLAC = 9,
     PTID3ContainerKindOpus = 10,
-    PTID3ContainerKindSpeex = 11
+    PTID3ContainerKindSpeex = 11,
+    PTID3ContainerKindAPE = 12,
+    PTID3ContainerKindMPC = 13,
+    PTID3ContainerKindWavPack = 14
 } PTID3ContainerKind;
 
 typedef enum PTID3MetadataField {
@@ -56,6 +59,17 @@ typedef struct PTID3MetadataOperation {
 } PTID3MetadataOperation;
 
 PTID3ContainerKind PTID3ProbeContainerAtPath(const char *path);
+
+// Read the two MP4 atoms separately. The caller frees non-null UTF-8 strings.
+bool PTMP4CopyTextAtPath(const char *path, char **lyrics, char **grouping);
+
+typedef struct PTAPETotals {
+    int tracks;
+    int discs;
+} PTAPETotals;
+
+// Extract totals from combined APEv2 numbers such as 02/10.
+PTAPETotals PTAPECombinedTotalsAtPath(const char *path);
 
 bool PTID3WriteMetadataAtPath(
     const char *path,

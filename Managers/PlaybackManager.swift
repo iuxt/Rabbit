@@ -258,103 +258,98 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     // MARK: - Playback Controls
-    
+
+    /// Avoid probing a file that a metadata writer may be replacing.
+    /// A different file must pass the probe before superseding the edit.
+    private func deferPlaybackDuringMetadataWrite(_ track: Track) -> Bool {
+        if metadataEditSuspension?.matches(trackID: track.trackId, url: track.url) == true {
+            invalidatePlaybackRequests()
+            return deferMetadataEditPlayIfNeeded(track)
+        }
+        return deferMetadataWritePlayIfNeeded(track)
+    }
+
     func playTrack(_ track: Track) {
-        guard FileManager.default.fileExists(atPath: track.url.path) else {
-            Logger.warning("Track file does not exist: \(track.url.path)")
-            Task { @MainActor in
-                NotificationManager.shared.addMessage(
-                    .error,
-                    String(
-                        appLocalized:
-                            "Cannot play '\(track.title)': File not found"
-                    )
-                )
+        if deferPlaybackDuringMetadataWrite(track) { return }
+        let requestGeneration = beginPlaybackRequest()
+        stagePendingPlaybackRequest(generation: requestGeneration, track: track)
+        let queueRevision = playlistManager.queueRevision
+        let index = playlistManager.currentQueueIndex
+
+        Task { [weak self] in
+            let exists = await Task.detached(priority: .userInitiated) {
+                FileManager.default.fileExists(atPath: track.url.path)
+            }.value
+            guard let self, self.isCurrentPlaybackRequest(requestGeneration) else { return }
+            guard exists else {
+                await self.skipMissingTrack(track, generation: requestGeneration, index: index, revision: queueRevision)
+                return
             }
 
-            let generation = beginPlaybackRequest()
-            let queue = playlistManager.currentQueue
-            let queueRevision = playlistManager.queueRevision
-            let index = playlistManager.currentQueueIndex
-            let repeatMode = playlistManager.repeatMode
-            Task { [weak self] in
-                let next = await Task.detached(priority: .userInitiated) {
-                    PlaylistManager.nextAvailableQueueIndex(in: queue, after: index, repeatMode: repeatMode)
-                }.value
-                guard let self, self.isCurrentPlaybackRequest(generation),
-                      self.playlistManager.currentQueueIndex == index,
-                      self.playlistManager.queueRevision == queueRevision else { return }
-                if let next {
-                    self.playlistManager.playFromQueue(at: next)
-                } else {
-                    self.stop()
-                }
-            }
-            return
-        }
-        if deferMetadataEditPlayIfNeeded(track) {
-            return
-        }
-        if deferMetadataWritePlayIfNeeded(track) {
-            return
-        }
-        cancelMetadataRestoreForPlaybackChange()
-        let requestGeneration = beginPlaybackRequest()
-        restoredUITrack = nil
-        restoredPosition = 0
-        stagePendingPlaybackRequest(
-            generation: requestGeneration,
-            track: track
-        )
-                
-        Task { [weak self, track, requestGeneration] in
-            guard let self else { return }
             do {
                 guard let fullTrack = try await track.fullTrack(using: self.libraryManager.databaseManager.dbQueue) else {
-                    await MainActor.run {
-                        guard self.isCurrentPlaybackRequest(requestGeneration) else { return }
-                        self.discardPendingPlaybackRequest(generation: requestGeneration)
-                        Logger.error("Failed to fetch full track data for: \(track.title)")
-                        NotificationManager.shared.addMessage(.error, String(appLocalized: "Cannot play track - missing data"))
-                    }
-                    return
-                }
-                
-                await MainActor.run {
-                    guard self.isCurrentPlaybackRequest(requestGeneration),
-                          let request = self.consumePendingPlaybackRequest(generation: requestGeneration) else {
-                        return
-                    }
-                    if self.deferMetadataEditPlayIfNeeded(track) {
-                        if !request.shouldStartPlaying {
-                            _ = self.deferMetadataEditPausedIfNeeded()
-                        }
-                        return
-                    }
-                    self.completeMetadataSupersessionForPlaybackStart(track)
-                    if self.deferMetadataWritePlayIfNeeded(track) {
-                        if !request.shouldStartPlaying {
-                            _ = self.deferMetadataWritePausedIfNeeded()
-                        }
-                        return
-                    }
-                    self.cancelMetadataRestoreForPlaybackChange()
-                    let entryId = AudioEntryId(id: UUID().uuidString)
-                    self.startPlayback(
-                        of: fullTrack,
-                        lightweightTrack: track,
-                        resumeAfterRestore: request.shouldStartPlaying,
-                        entryId: entryId
-                    )
-                }
-            } catch {
-                await MainActor.run {
                     guard self.isCurrentPlaybackRequest(requestGeneration) else { return }
                     self.discardPendingPlaybackRequest(generation: requestGeneration)
-                    Logger.error("Failed to fetch track data: \(error)")
-                    NotificationManager.shared.addMessage(.error, String(appLocalized: "Failed to load track for playback"))
+                    Logger.error("Failed to fetch full track data for: \(track.title)")
+                    NotificationManager.shared.addMessage(.error, String(appLocalized: "Cannot play track - missing data"))
+                    return
                 }
+
+                guard self.isCurrentPlaybackRequest(requestGeneration),
+                      let request = self.consumePendingPlaybackRequest(generation: requestGeneration) else { return }
+                if self.deferMetadataEditPlayIfNeeded(track) {
+                    if !request.shouldStartPlaying { _ = self.deferMetadataEditPausedIfNeeded() }
+                    return
+                }
+                if self.deferMetadataWritePlayIfNeeded(track) {
+                    if !request.shouldStartPlaying { _ = self.deferMetadataWritePausedIfNeeded() }
+                    return
+                }
+                self.cancelMetadataRestoreForPlaybackChange()
+                self.completeMetadataSupersessionForPlaybackStart(track)
+                self.restoredUITrack = nil
+                self.restoredPosition = 0
+                self.startPlayback(
+                    of: fullTrack,
+                    lightweightTrack: track,
+                    resumeAfterRestore: request.shouldStartPlaying,
+                    entryId: AudioEntryId(id: UUID().uuidString)
+                )
+            } catch {
+                guard self.isCurrentPlaybackRequest(requestGeneration) else { return }
+                self.discardPendingPlaybackRequest(generation: requestGeneration)
+                Logger.error("Failed to fetch track data: \(error)")
+                NotificationManager.shared.addMessage(.error, String(appLocalized: "Failed to load track for playback"))
             }
+        }
+    }
+
+    private func skipMissingTrack(_ track: Track, generation: UInt64, index: Int, revision: UInt64) async {
+        guard playlistManager.currentQueueIndex == index, playlistManager.queueRevision == revision else {
+            discardPendingPlaybackRequest(generation: generation)
+            return
+        }
+        Logger.warning("Track file does not exist: \(track.url.path)")
+        NotificationManager.shared.addMessage(
+            .error, String(appLocalized: "Cannot play '\(track.title)': File not found")
+        )
+
+        let queue = playlistManager.currentQueue
+        let repeatMode = playlistManager.repeatMode
+        let next = await Task.detached(priority: .userInitiated) {
+            PlaylistManager.nextAvailableQueueIndex(in: queue, after: index, repeatMode: repeatMode)
+        }.value
+        guard isCurrentPlaybackRequest(generation) else { return }
+        guard playlistManager.currentQueueIndex == index, playlistManager.queueRevision == revision else {
+            discardPendingPlaybackRequest(generation: generation)
+            return
+        }
+        guard let request = consumePendingPlaybackRequest(generation: generation) else { return }
+        if let next {
+            playlistManager.playFromQueue(at: next)
+            if !request.shouldStartPlaying { requestPause() }
+        } else {
+            stop()
         }
     }
 
@@ -1450,6 +1445,9 @@ final class PlaybackManager: NSObject, ObservableObject {
             return false
         }
 
+        // A replacement can still be probing a slow volume. Keep its intent
+        // in sync even when the edit absorbs the transport command.
+        pendingPlaybackRequest?.shouldStartPlaying.toggle()
         metadataEditSuspension = suspension
         let synchronizedRestore = synchronizeActiveMetadataRestore(with: suspension)
         if synchronizedRestore == .inactive {
@@ -1468,6 +1466,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             return false
         }
 
+        pendingPlaybackRequest?.shouldStartPlaying = true
         metadataEditSuspension = suspension
         let synchronizedRestore = synchronizeActiveMetadataRestore(with: suspension)
         if synchronizedRestore == .inactive {
@@ -1486,6 +1485,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             return false
         }
 
+        pendingPlaybackRequest?.shouldStartPlaying = false
         metadataEditSuspension = suspension
         let synchronizedRestore = synchronizeActiveMetadataRestore(with: suspension)
         if synchronizedRestore == .inactive {
@@ -1504,6 +1504,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             return false
         }
 
+        invalidatePlaybackRequests()
         metadataEditSuspension = suspension
         if let operation = metadataRestoreOperation,
            operation.suspensionGeneration == suspension.generation {
